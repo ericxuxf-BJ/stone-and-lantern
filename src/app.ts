@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { CleanroomPipeline } from "./cleanroom/pipeline.js";
 import type { CaveConfig } from "./config/index.js";
+import { buildMcpHttpRouter } from "./mcp/server.js";
 import { ArchiveStore, type InnerCaveReadPort, type OuterCorridorReadPort } from "./strata/archive-store.js";
 import { OpsStore } from "./strata/ops-store.js";
 import { StagingStore } from "./strata/staging-store.js";
@@ -51,6 +52,14 @@ export function createStoneAndLanternApp(
     repoRoot,
   });
 
+  const mcpRouter = buildMcpHttpRouter({
+    config,
+    innerRead,
+    ops,
+    pipeline,
+  });
+
+  app.route("/", mcpRouter);
   app.route("/", apiRouter);
   app.route("/", webRouter);
 
