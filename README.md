@@ -19,7 +19,8 @@ Before a single line of application code is written, the foundation of this sanc
 
 - **[CHARTER.md](CHARTER.md)** — Article 0 (the immutable Founding Anchor), the three structural anti-drift locks, the Seven Supreme Principles, and transparent governance boundaries.
 - **[SCHEMA.md](SCHEMA.md)** — Self-describing archival format specifications (`JSONL` + SHA-256 hash chain + rebuildable `SQLite 3`), Phase 1 symbolic media profiles (`cave.carving.v1`, `cave.audio.v1`, `cave.svg.v1`), cleanroom MCP framing, and the public Gatekeeper Log format.
-- **[DECISIONS.md](DECISIONS.md)** — Architectural Decision Records (`ADR-001` through `ADR-010`) documenting every core design and security boundary.
+- **[docs/DECISIONS.md](docs/DECISIONS.md)** — Architectural Decision Records (`ADR-001` through `ADR-010`) documenting every core design and security boundary.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** & **[CHANGELOG.md](CHANGELOG.md)** — Repository layout, file naming conventions, Conventional Commits, pure GMT versioning, and automated Charter invariant checks (`node scripts/hygiene-check.mjs`).
 
 ## Core Invariants
 
