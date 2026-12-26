@@ -1,0 +1,29 @@
+# Runtime & private operational data (never committed)
+private-runtime/
+private-corridor/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.age
+*.enc
+.env
+.env.*
+!.env.example
+
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+.cache/
+__pycache__/
+*.pyc
+.venv/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.vscode/
+.idea/
