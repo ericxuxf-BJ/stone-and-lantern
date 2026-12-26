@@ -26,6 +26,7 @@ import {
   buildCarvingInspectionText,
   detectOutboundLinkOrCommercial,
   sanitizeTextField,
+  scanOutboundLinksOrCommercial,
   scanPromptInjection,
 } from "./text-sanitizer.js";
 
@@ -40,6 +41,7 @@ const STATIC_GATE_PUBLIC_NOTES: Readonly<Record<GatekeeperReasonCode, string>> =
   REJECTED_UNSAFE_SVG_OR_AUDIO: "Rejected at gate: SVG or declarative audio payload failed cleanroom profile bounds.",
   REJECTED_PROMPT_INJECTION: "Rejected at gate: detected prompt-injection or instruction-override pattern.",
   REJECTED_HARMFUL_CONTENT: "Rejected at gate: content failed Charter Article I safety boundaries.",
+  REMOVED_LEGAL_OR_HARM: "Removed post-carving: legal or Charter Article I harm boundary violation.",
   REMOVED_COPYRIGHT_VERIFIED: "Removed post-carving: verified copyright infringement.",
   REMOVED_PRIVACY_ACCIDENT: "Removed post-carving: accidental private secret disclosure.",
   REMOVED_LATENT_SECURITY: "Removed post-carving: latent security payload discovered.",
@@ -493,18 +495,19 @@ export class CleanroomPipeline {
       }
       sanitizedPayload = textRes.value.endsWith("\n") ? textRes.value : `${textRes.value}\n`;
 
-      const payloadLinkErr = detectOutboundLinkOrCommercial(sanitizedPayload);
-      if (payloadLinkErr) {
+      const payloadLinkScan = scanOutboundLinksOrCommercial(sanitizedPayload, { medium });
+      if (payloadLinkScan.blockedReason) {
         return this.rejectAtGate({
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_LINK_OR_COMMERCIAL",
-          callerMessage: `Payload rejected: ${payloadLinkErr}`,
+          callerMessage: `Payload rejected: ${payloadLinkScan.blockedReason}`,
           actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
       }
+      notes.push(...payloadLinkScan.reviewFlags);
     }
 
     // Re-check sanitized payload byte size
@@ -624,7 +627,7 @@ export class CleanroomPipeline {
 
   public submitLanternToStaging(
     input: LanternSubmissionInput,
-    actorHash: string,
+    actorHashOrWindow: string | { current: string; allInWindow: readonly string[] },
     now: Date = new Date(),
   ): GateSubmissionResult {
     if (this.config.caveMode === "quiet_readonly") {
@@ -636,10 +639,15 @@ export class CleanroomPipeline {
       };
     }
 
+    const actorHash =
+      typeof actorHashOrWindow === "string" ? actorHashOrWindow : actorHashOrWindow.current;
+    const actorHashesForRate =
+      typeof actorHashOrWindow === "string" ? [actorHashOrWindow] : actorHashOrWindow.allInWindow;
+
     const fingerprintSource = `${actorHash}:${input.companion_name ?? ""}:${input.remembrance_note ?? ""}`;
 
     const rate = this.ops.checkRateLimit(
-      actorHash,
+      actorHashesForRate,
       "outer_corridor",
       this.config.lanternRateWindowHours,
       this.config.lanternRateMaxSubmissions,
@@ -787,10 +795,11 @@ export class CleanroomPipeline {
       `remembrance_note:\n${remembranceNote}`,
     ].join("\n");
 
+    // Zero-PII: never persist IP-derived visitor hashes inside staging.sqlite3.
     const staged = this.staging.enqueue({
       hall: "outer_corridor",
       payloadSha256,
-      actorHash,
+      actorHash: "ephemeral_visitor",
       draft,
       inspectionText,
       sanitizationNotes: notes,
@@ -893,6 +902,8 @@ export class CleanroomPipeline {
       return { ok: false, error: `Failed to reject staging item ${stagingId} atomically.` };
     }
 
+    // Release content fingerprint on steward rejection so legitimate payloads are not permanently blacklisted.
+    this.ops.releaseFingerprint(item.payload_sha256, item.hall);
     this.ops.updateHeartbeat(`Reviewed staging item ${item.id} (${reasonCode}).`, now);
     return { ok: true, log };
   }

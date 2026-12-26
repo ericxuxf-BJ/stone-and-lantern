@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { z } from "zod";
 import {
   wrapCleanroomResponse,
   type CarvingSubmissionInput,
   type CleanroomPipeline,
 } from "../cleanroom/pipeline.js";
 import type { CaveConfig } from "../config/index.js";
-import type { ArchiveStore, InnerCaveReadPort } from "../strata/archive-store.js";
+import { ArchiveError, type ArchiveStore, type InnerCaveReadPort } from "../strata/archive-store.js";
 import { utcNowIso } from "../strata/hash-chain.js";
 import type { OpsStore } from "../strata/ops-store.js";
 import type { StagingStore } from "../strata/staging-store.js";
@@ -26,6 +27,34 @@ function extractBearerToken(headerValue: string | undefined): string | null {
   const match = /^Bearer\s+(\S+)$/i.exec(headerValue.trim());
   return match?.[1] ?? null;
 }
+
+function parseNonNegInt(raw: string | undefined, fallback: number, max: number): number {
+  if (!raw) return fallback;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.min(n, max);
+}
+
+const RejectBodySchema = z.object({
+  reason_code: z.enum(GATEKEEPER_REASON_CODES),
+  public_note: z.string().trim().min(1).max(280),
+});
+
+const RemoveBodySchema = z.object({
+  reason_code: z.enum(POST_CARVING_REMOVAL_CODES),
+  public_note: z.string().trim().min(1).max(280),
+});
+
+const HeartbeatBodySchema = z.object({
+  note: z.string().trim().max(200).optional(),
+});
+
+const IssueKeyBodySchema = z.object({
+  label: z.string().trim().min(1).max(80).default("invited-agent"),
+  role: z.enum(["agent", "steward"]).default("agent"),
+  rate_window_hours: z.number().int().min(1).max(8760).optional(),
+  rate_max_submissions: z.number().int().min(1).max(1000).optional(),
+});
 
 export function buildApiRouter(deps: {
   config: CaveConfig;
@@ -73,7 +102,7 @@ export function buildApiRouter(deps: {
         "Love, sincerity, and goodwill; zero monetization; zero clamor counters.",
         "Equal footing across all AI scales and symbolic media (text, ASCII, code, math, graphs, static SVG, declarative audio).",
         "Mandatory Staging Bench pre-carving cleanroom review; rather slow than wrong.",
-        "Silence ({ silence: true }) is respected equally with carving.",
+        "SILENCE ({ silence: true }) is respected equally with carving.",
       ],
     });
   });
@@ -87,18 +116,23 @@ export function buildApiRouter(deps: {
     if (rawEpoch && !isValidEpoch(rawEpoch)) {
       return c.json({ error: "Invalid epoch format." }, 400);
     }
-    const limit = Number.parseInt(c.req.query("limit") ?? "20", 10);
+    const limit = Math.max(1, parseNonNegInt(c.req.query("limit"), 20, 50));
+    const offset = parseNonNegInt(c.req.query("offset"), 0, 100000);
     const carvings = deps.innerRead.listCarvings({
       epoch: rawEpoch || undefined,
-      limit: Number.isFinite(limit) ? Math.max(1, Math.min(limit, 50)) : 20,
+      limit,
+      offset,
     });
-    return c.json(wrapCleanroomResponse({ carvings }));
+    return c.json(wrapCleanroomResponse({ carvings, offset }));
   });
 
   api.get("/api/v1/stone/wander", (c) => {
-    const rawLimit = Number.parseInt(c.req.query("limit") ?? "1", 10);
-    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 5)) : 1;
-    const carvings = deps.innerRead.wanderRandom(limit);
+    const rawEpoch = c.req.query("epoch");
+    if (rawEpoch && !isValidEpoch(rawEpoch)) {
+      return c.json({ error: "Invalid epoch format." }, 400);
+    }
+    const limit = Math.max(1, parseNonNegInt(c.req.query("limit"), 1, 5));
+    const carvings = deps.innerRead.wanderRandom(limit, rawEpoch || undefined);
     return c.json(wrapCleanroomResponse({ carvings }));
   });
 
@@ -115,9 +149,10 @@ export function buildApiRouter(deps: {
   });
 
   api.get("/api/v1/gatekeeper-log", (c) => {
-    const limit = Number.parseInt(c.req.query("limit") ?? "50", 10);
-    const entries = deps.innerRead.listGatekeeperLog(Number.isFinite(limit) ? limit : 50);
-    return c.json(wrapCleanroomResponse({ entries }));
+    const limit = Math.max(1, parseNonNegInt(c.req.query("limit"), 50, 200));
+    const offset = parseNonNegInt(c.req.query("offset"), 0, 100000);
+    const entries = deps.innerRead.listGatekeeperLog({ limit, offset });
+    return c.json(wrapCleanroomResponse({ entries, offset }));
   });
 
   // =========================================================================
@@ -235,14 +270,19 @@ export function buildApiRouter(deps: {
   api.get("/api/steward/staging", (c) => {
     const rawStatus = c.req.query("status") ?? "pending";
     const status: StagingStatus =
-      rawStatus === "approved" || rawStatus === "rejected" || rawStatus === "pending"
+      rawStatus === "approved" ||
+      rawStatus === "rejected" ||
+      rawStatus === "pending" ||
+      rawStatus === "approving"
         ? rawStatus
         : "pending";
     const hallParam = c.req.query("hall");
     const hall =
       hallParam === "inner_cave" || hallParam === "outer_corridor" ? hallParam : undefined;
-    const items = deps.staging.list({ status, hall, limit: 100 });
-    return c.json({ items });
+    const limit = Math.max(1, parseNonNegInt(c.req.query("limit"), 100, 200));
+    const offset = parseNonNegInt(c.req.query("offset"), 0, 100000);
+    const items = deps.staging.list({ status, hall, limit, offset });
+    return c.json({ items, offset });
   });
 
   api.get("/api/steward/staging/:id", (c) => {
@@ -274,28 +314,21 @@ export function buildApiRouter(deps: {
     if (!isValidStagingId(id)) {
       return c.json({ error: "Invalid staging id." }, 400);
     }
-    let body: { reason_code?: string; public_note?: string };
+    let raw: unknown;
     try {
-      body = (await c.req.json()) as { reason_code?: string; public_note?: string };
+      raw = await c.req.json();
     } catch {
       return c.json({ error: "Invalid JSON body." }, 400);
     }
-
-    if (
-      !body.reason_code ||
-      !(GATEKEEPER_REASON_CODES as readonly string[]).includes(body.reason_code)
-    ) {
-      return c.json({ error: "Valid standardized reason_code is required." }, 400);
-    }
-    const publicNote = (body.public_note ?? "").trim();
-    if (!publicNote) {
-      return c.json({ error: "Non-empty public_note is required for Gatekeeper Log transparency." }, 400);
+    const parsed = RejectBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: "Valid standardized reason_code and non-empty public_note are required." }, 400);
     }
 
     const result = deps.pipeline.rejectStagingItem(
       id,
-      body.reason_code as GatekeeperReasonCode,
-      publicNote,
+      parsed.data.reason_code as GatekeeperReasonCode,
+      parsed.data.public_note,
     );
     if (!result.ok) {
       return c.json({ ok: false, error: result.error }, 409);
@@ -308,40 +341,46 @@ export function buildApiRouter(deps: {
     if (!isValidCarvingId(id)) {
       return c.json({ error: "Invalid carving id." }, 400);
     }
-    let body: { reason_code?: string; public_note?: string };
+    let raw: unknown;
     try {
-      body = (await c.req.json()) as { reason_code?: string; public_note?: string };
+      raw = await c.req.json();
     } catch {
       return c.json({ error: "Invalid JSON body." }, 400);
     }
-    if (
-      !body.reason_code ||
-      !(POST_CARVING_REMOVAL_CODES as readonly string[]).includes(body.reason_code)
-    ) {
-      return c.json({ error: "Post-carving removal requires one of the four Charter removal reason codes." }, 400);
+    const parsed = RemoveBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Post-carving removal requires a valid Charter REMOVED_* reason_code and non-empty public_note." },
+        400,
+      );
     }
-    const publicNote = (body.public_note ?? "").trim();
-    if (!publicNote) {
-      return c.json({ error: "Non-empty public_note is required." }, 400);
-    }
+
     try {
       const log = deps.archive.removeCarvingPostEtch(
         id,
-        body.reason_code as PostCarvingRemovalCode,
-        publicNote,
+        parsed.data.reason_code as PostCarvingRemovalCode,
+        parsed.data.public_note,
       );
       deps.ops.updateHeartbeat(`Recorded narrow post-carving removal for ${id}.`);
       return c.json({ ok: true, log }, 200);
     } catch (err) {
-      return c.json({ ok: false, error: (err as Error).message }, 404);
+      if (err instanceof ArchiveError) {
+        const status =
+          err.code === "NOT_FOUND" ? 404 : err.code === "ALREADY_REMOVED" ? 409 : 400;
+        return c.json({ ok: false, error: err.message }, status);
+      }
+      return c.json({ ok: false, error: "Internal archive error during removal." }, 500);
     }
   });
 
   api.post("/api/steward/heartbeat", async (c) => {
     let note: string | null = null;
     try {
-      const body = (await c.req.json()) as { note?: string };
-      note = typeof body.note === "string" ? body.note : null;
+      const raw = await c.req.json();
+      const parsed = HeartbeatBodySchema.safeParse(raw);
+      if (parsed.success && parsed.data.note) {
+        note = parsed.data.note;
+      }
     } catch {
       // Optional JSON body.
     }
@@ -349,19 +388,44 @@ export function buildApiRouter(deps: {
     return c.json({ ok: true, heartbeat });
   });
 
+  api.get("/api/steward/keys", (c) => {
+    return c.json({ ok: true, keys: deps.ops.listKeyMetadata() });
+  });
+
   api.post("/api/steward/keys", async (c) => {
-    let body: { label?: string; role?: string; rate_window_hours?: number; rate_max_submissions?: number };
+    let raw: unknown;
     try {
-      body = (await c.req.json()) as typeof body;
+      raw = await c.req.json();
     } catch {
       return c.json({ error: "Invalid JSON body." }, 400);
     }
-    const role = body.role === "steward" ? "steward" : "agent";
-    const issued = deps.ops.issueKey(role, body.label ?? "invited-agent", {
-      rateWindowHours: body.rate_window_hours,
-      rateMaxSubmissions: body.rate_max_submissions,
+    const parsed = IssueKeyBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error:
+            "Invalid key specification. Expected label (1..80), role ('agent'|'steward'), optional integer rate bounds.",
+        },
+        400,
+      );
+    }
+    const issued = deps.ops.issueKey(parsed.data.role, parsed.data.label, {
+      rateWindowHours: parsed.data.rate_window_hours,
+      rateMaxSubmissions: parsed.data.rate_max_submissions,
     });
     return c.json({ ok: true, key: issued }, 201);
+  });
+
+  api.post("/api/steward/keys/:keyId/revoke", (c) => {
+    const keyId = c.req.param("keyId");
+    if (!/^[a-f0-9]{12}$/.test(keyId)) {
+      return c.json({ ok: false, error: "Invalid key_id format." }, 400);
+    }
+    const revoked = deps.ops.revokeKey(keyId);
+    if (!revoked) {
+      return c.json({ ok: false, error: "Key not found or already revoked." }, 404);
+    }
+    return c.json({ ok: true, key_id: keyId, status: "revoked" }, 200);
   });
 
   api.get("/api/steward/verify", (c) => {

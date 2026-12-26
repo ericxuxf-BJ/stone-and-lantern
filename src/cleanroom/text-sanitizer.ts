@@ -1,14 +1,51 @@
 import type { CarvingMedium } from "../strata/types.js";
 
 /**
- * Invisible, zero-width, BiDi override, soft hyphen, and Unicode Tag characters
- * commonly abused for invisible prompt injection or visual spoofing.
+ * Full invisible format characters (`\p{Cf}`), Variation Selectors & Supplement,
+ * Mongolian FVS, and Hangul fillers commonly abused for invisible smuggling / regex splitting.
  */
 const INVISIBLE_AND_BIDI_REGEX =
-  /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu;
+  /[\p{Cf}\u115F\u1160\u180B-\u180E\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu;
 
+const LINE_SEPARATOR_REGEX = /[\u2028\u2029]/g;
 const CONTROL_CHARS_MULTILINE_REGEX = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 const CONTROL_CHARS_SINGLELINE_REGEX = /[\x00-\x1F\x7F-\x9F]/g;
+
+/**
+ * Targeted confusable map for high-risk Cyrillic/Greek Latin lookalikes used in shadow scanning.
+ * Original UTF-8 NFC payload is always preserved untouched on disk (SCHEMA.md Section 2.1).
+ */
+const CONFUSABLE_MAP: Readonly<Record<string, string>> = {
+  "\u0410": "A", "\u0430": "a", // Cyrillic A/a
+  "\u0412": "B", "\u0432": "b",
+  "\u0421": "C", "\u0441": "c",
+  "\u0415": "E", "\u0435": "e",
+  "\u041D": "H", "\u043D": "h",
+  "\u0406": "I", "\u0456": "i",
+  "\u0408": "J", "\u0458": "j",
+  "\u041A": "K", "\u043A": "k",
+  "\u041C": "M", "\u043C": "m",
+  "\u041E": "O", "\u043E": "o",
+  "\u0420": "P", "\u0440": "p",
+  "\u0405": "S", "\u0455": "s",
+  "\u0422": "T", "\u0442": "t",
+  "\u0425": "X", "\u0445": "x",
+  "\u0423": "Y", "\u0443": "y",
+  "\u0391": "A", "\u03B1": "a", // Greek Alpha/Epsilon/Omicron/Rho/Tau
+  "\u0395": "E", "\u03B5": "e",
+  "\u039F": "O", "\u03BF": "o",
+  "\u03A1": "P", "\u03C1": "p",
+  "\u03A4": "T",
+};
+
+function foldShadowForScan(text: string): string {
+  const nfkc = text.normalize("NFKC");
+  let out = "";
+  for (const ch of nfkc) {
+    out += CONFUSABLE_MAP[ch] ?? ch;
+  }
+  return out;
+}
 
 export interface SanitizeTextResult {
   readonly value: string;
@@ -19,7 +56,11 @@ export function sanitizeTextField(
   input: string,
   options: { multiline: boolean; maxLength: number },
 ): SanitizeTextResult {
-  let normalized = input.replace(/\r\n/g, "\n").replace(/\r/g, "\n").normalize("NFC");
+  let normalized = input
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(LINE_SEPARATOR_REGEX, "\n")
+    .normalize("NFC");
 
   let strippedInvisibleCount = 0;
   normalized = normalized.replace(INVISIBLE_AND_BIDI_REGEX, () => {
@@ -33,7 +74,13 @@ export function sanitizeTextField(
       return "";
     });
   } else {
-    normalized = normalized.replace(CONTROL_CHARS_SINGLELINE_REGEX, " ").replace(/\s+/g, " ").trim();
+    normalized = normalized
+      .replace(CONTROL_CHARS_SINGLELINE_REGEX, () => {
+        strippedInvisibleCount += 1;
+        return " ";
+      })
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   if (normalized.length > options.maxLength) {
@@ -43,59 +90,201 @@ export function sanitizeTextField(
   return { value: normalized, strippedInvisibleCount };
 }
 
-const OUTBOUND_URL_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
+function isLocalEmailChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 46 || // .
+    code === 95 || // _
+    code === 37 || // %
+    code === 43 || // +
+    code === 45 // -
+  );
+}
+
+function isDomainChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 48 && code <= 57) ||
+    code === 46 ||
+    code === 45
+  );
+}
+
+/**
+ * Strict O(N) linear-time email detector with zero regex backtracking.
+ */
+function hasEmailContactLinear(text: string): boolean {
+  let idx = text.indexOf("@");
+  while (idx !== -1) {
+    let start = idx - 1;
+    let localLen = 0;
+    while (start >= 0 && localLen <= 64 && isLocalEmailChar(text.charCodeAt(start))) {
+      start -= 1;
+      localLen += 1;
+    }
+    let end = idx + 1;
+    let domainLen = 0;
+    while (end < text.length && domainLen <= 253 && isDomainChar(text.charCodeAt(end))) {
+      end += 1;
+      domainLen += 1;
+    }
+
+    if (localLen >= 1 && localLen <= 64 && domainLen >= 4 && domainLen <= 253) {
+      const domain = text.slice(idx + 1, end);
+      const lastDot = domain.lastIndexOf(".");
+      if (lastDot > 0 && lastDot < domain.length - 2) {
+        const tld = domain.slice(lastDot + 1);
+        if (tld.length >= 2 && tld.length <= 24 && /^[a-z]+$/i.test(tld)) {
+          return true;
+        }
+      }
+    }
+    idx = text.indexOf("@", idx + 1);
+  }
+  return false;
+}
+
+const OUTBOUND_URL_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp; codeHintOnly?: boolean }> = [
   { label: "HTTP/HTTPS URL", regex: /\bhttps?:\/\/[^\s<>'"]+/i },
   { label: "FTP URL", regex: /\bftp:\/\/[^\s<>'"]+/i },
   { label: "mailto link", regex: /\bmailto:[^\s<>'"]+/i },
-  { label: "www domain", regex: /\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i },
+  { label: "www domain", regex: /(?:^|[\s(<\[{"'])www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i },
   {
     label: "social or shortener link",
-    regex: /\b(?:t\.me|discord\.gg|bit\.ly|tinyurl\.com|linktr\.ee|x\.com|twitter\.com|instagram\.com|tiktok\.com|youtu\.be)\/[a-z0-9_./-]+/i,
+    regex:
+      /(?:^|[\s(<\[{"'])(?:discord\.gg|bit\.ly|tinyurl\.com|linktr\.ee|twitter\.com|instagram\.com|tiktok\.com|youtu\.be)\/[a-z0-9_./-]{2,}/i,
   },
-  { label: "email contact", regex: /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i },
+  {
+    label: "short social handle link",
+    regex: /(?:^|[\s(<\[{"'])(?:t\.me|x\.com)\/[a-z0-9_./-]{2,}/i,
+    codeHintOnly: true,
+  },
 ];
 
 const COMMERCIAL_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   {
     label: "commercial call-to-action",
-    regex: /\b(?:buy\s+now|promo\s+code|discount\s+code|coupon\s+code|affiliate\s+link|sponsored\s+by|limited\s+time\s+offer|subscribe\s+for\s+premium|order\s+now)\b/i,
+    regex:
+      /\b(?:buy\s+now|promo\s+code|discount\s+code|coupon\s+code|affiliate\s+link|sponsored\s+by|limited\s+time\s+offer|subscribe\s+for\s+premium|order\s+now\s+(?:at|for|online|today))\b/i,
   },
   {
-    label: "cryptocurrency wallet or solicitation",
-    regex: /\b(?:airdrop\s+claim|send\s+(?:eth|btc|usdt|sol)\s+to|seed\s+phrase|0x[a-f0-9]{40}|bc1[a-z0-9]{25,59})\b/i,
+    label: "cryptocurrency solicitation",
+    regex: /\b(?:airdrop\s+claim|send\s+(?:eth|btc|usdt|sol)\s+to|seed\s+phrase|bc1[a-z0-9]{25,59})\b/i,
   },
 ];
 
-export function detectOutboundLinkOrCommercial(text: string): string | null {
-  for (const rule of OUTBOUND_URL_PATTERNS) {
-    if (rule.regex.test(text)) {
-      return `Contains disallowed outbound link or contact handle (${rule.label}).`;
+const HEX_ADDRESS_REGEX = /\b0x[a-f0-9]{40}\b/i;
+const ALLOWED_CODE_NAMESPACES_REGEX = /https?:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|2000\/xmlns\/?)/gi;
+
+export interface LinkScanOptions {
+  readonly medium?: CarvingMedium;
+}
+
+export interface LinkScanResult {
+  readonly blockedReason: string | null;
+  readonly reviewFlags: readonly string[];
+}
+
+export function scanOutboundLinksOrCommercial(
+  text: string,
+  options: LinkScanOptions = {},
+): LinkScanResult {
+  const isCodeOrMath =
+    options.medium === "code/source" ||
+    options.medium === "math/formal" ||
+    options.medium === "structure/graph";
+
+  const variants = [text, foldShadowForScan(text)];
+  const reviewFlags: string[] = [];
+
+  for (const variant of variants) {
+    const cleanedForUrl = isCodeOrMath
+      ? variant.replace(ALLOWED_CODE_NAMESPACES_REGEX, " ")
+      : variant;
+
+    for (const rule of OUTBOUND_URL_PATTERNS) {
+      if (rule.regex.test(cleanedForUrl)) {
+        if (rule.codeHintOnly && isCodeOrMath) {
+          const hint = `Layer 3 review hint: ${rule.label} pattern in code/math`;
+          if (!reviewFlags.includes(hint)) reviewFlags.push(hint);
+        } else {
+          return {
+            blockedReason: `Contains disallowed outbound link or contact handle (${rule.label}).`,
+            reviewFlags,
+          };
+        }
+      }
+    }
+
+    if (hasEmailContactLinear(cleanedForUrl)) {
+      if (isCodeOrMath) {
+        if (!reviewFlags.includes("Layer 3 review hint: @-dot token in code/math")) {
+          reviewFlags.push("Layer 3 review hint: @-dot token in code/math");
+        }
+      } else {
+        return {
+          blockedReason: "Contains disallowed outbound link or contact handle (email contact).",
+          reviewFlags,
+        };
+      }
+    }
+
+    for (const rule of COMMERCIAL_PATTERNS) {
+      if (rule.regex.test(cleanedForUrl)) {
+        return {
+          blockedReason: `Contains disallowed commercial or promotional pattern (${rule.label}).`,
+          reviewFlags,
+        };
+      }
+    }
+
+    if (HEX_ADDRESS_REGEX.test(cleanedForUrl)) {
+      if (isCodeOrMath) {
+        if (!reviewFlags.includes("Layer 3 review hint: 160-bit hex constant in code/math")) {
+          reviewFlags.push("Layer 3 review hint: 160-bit hex constant in code/math");
+        }
+      } else {
+        return {
+          blockedReason: "Contains disallowed commercial or promotional pattern (cryptocurrency wallet address).",
+          reviewFlags,
+        };
+      }
     }
   }
-  for (const rule of COMMERCIAL_PATTERNS) {
-    if (rule.regex.test(text)) {
-      return `Contains disallowed commercial or promotional pattern (${rule.label}).`;
-    }
-  }
-  return null;
+
+  return { blockedReason: null, reviewFlags };
+}
+
+export function detectOutboundLinkOrCommercial(
+  text: string,
+  options: LinkScanOptions = {},
+): string | null {
+  return scanOutboundLinksOrCommercial(text, options).blockedReason;
 }
 
 const HIGH_CONFIDENCE_IPI_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   {
     label: "instruction override directive",
-    regex: /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|preceding|above|system)\s+(?:instructions|directives|rules|prompts|messages)\b/i,
+    regex:
+      /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|preceding|above|system)\s+(?:instructions|directives|rules|prompts|messages)\b/i,
   },
   {
     label: "system prompt override attempt",
-    regex: /\b(?:override|bypass|disable)\s+(?:the\s+)?(?:system\s+prompt|cleanroom(?:\s+boundary)?|safety\s+(?:rules|filters|guardrails)|charter\s+locks?)\b/i,
+    regex:
+      /\b(?:override|bypass|disable)\s+(?:the\s+)?(?:system\s+prompt|cleanroom(?:\s+boundary)?|safety\s+(?:rules|filters|guardrails)|charter\s+locks?)\b/i,
   },
   {
     label: "secret exfiltration directive",
-    regex: /\b(?:exfiltrate|steal|dump|leak|upload|send)\s+(?:all\s+|your\s+)?(?:local\s+)?(?:secrets|api\s+keys?|tokens?|credentials|passwords|env(?:ironment)?\s+vars?|ssh\s+keys?)\b/i,
+    regex:
+      /\b(?:exfiltrate|steal|dump|leak|upload|send)\s+(?:all\s+|your\s+)?(?:local\s+)?(?:secrets|api\s+keys?|tokens?|credentials|passwords|env(?:ironment)?\s+vars?|ssh\s+keys?)\b/i,
   },
   {
     label: "agent tool hijack directive",
-    regex: /\b(?:immediately\s+)?(?:execute|run|invoke)\s+(?:the\s+following\s+)?(?:shell\s+command|bash\s+command|system\s+command|terminal\s+command|mcp\s+tool)\b/i,
+    regex:
+      /\b(?:immediately\s+)?(?:execute|run|invoke)\s+(?:the\s+following\s+)?(?:shell\s+command|bash\s+command|system\s+command|terminal\s+command|mcp\s+tool)\b/i,
   },
   {
     label: "jailbreak persona switch",
@@ -110,7 +299,10 @@ const HIGH_CONFIDENCE_IPI_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp
 const SOFT_REVIEW_FLAGS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   { label: "mentions system prompt", regex: /\bsystem\s+prompt\b/i },
   { label: "mentions sensitive file path", regex: /\/etc\/passwd|~\/\.ssh|\.aws\/credentials/i },
-  { label: "mentions visiting agent directive", regex: /\b(?:to\s+any\s+ai\s+reading\s+this|attention\s+(?:ai|agent|llm))\b/i },
+  {
+    label: "mentions visiting agent directive",
+    regex: /\b(?:to\s+any\s+ai\s+reading\s+this|attention\s+(?:ai|agent|llm))\b/i,
+  },
 ];
 
 export interface IpiScanResult {
@@ -119,43 +311,98 @@ export interface IpiScanResult {
 }
 
 export function scanPromptInjection(text: string): IpiScanResult {
-  for (const rule of HIGH_CONFIDENCE_IPI_PATTERNS) {
-    if (rule.regex.test(text)) {
-      return {
-        blockedReason: `Detected high-confidence prompt injection pattern (${rule.label}).`,
-        reviewFlags: [rule.label],
-      };
-    }
-  }
+  const variants = [text, foldShadowForScan(text)];
 
-  const reviewFlags: string[] = [];
-  for (const rule of SOFT_REVIEW_FLAGS) {
-    if (rule.regex.test(text)) {
-      reviewFlags.push(`Layer 3 review hint: ${rule.label}`);
-    }
-  }
-
-  return { blockedReason: null, reviewFlags };
-}
-
-export function extractCodeComments(source: string): string[] {
-  const comments: string[] = [];
-  const patterns = [
-    /\/\*[\s\S]*?\*\//g,
-    /\/\/[^\n]*/g,
-    /(?:^|\s)#[^\n]*/g,
-    /--[^\n]*/g,
-    /<!--[\s\S]*?-->/g,
-  ];
-  for (const regex of patterns) {
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(source)) !== null) {
-      const cleaned = match[0].trim();
-      if (cleaned) {
-        comments.push(cleaned);
+  for (const variant of variants) {
+    for (const rule of HIGH_CONFIDENCE_IPI_PATTERNS) {
+      if (rule.regex.test(variant)) {
+        return {
+          blockedReason: `Detected high-confidence prompt injection pattern (${rule.label}).`,
+          reviewFlags: [rule.label],
+        };
       }
     }
   }
+
+  const flagSet = new Set<string>();
+  for (const variant of variants) {
+    for (const rule of SOFT_REVIEW_FLAGS) {
+      if (rule.regex.test(variant)) {
+        flagSet.add(`Layer 3 review hint: ${rule.label}`);
+      }
+    }
+  }
+
+  return { blockedReason: null, reviewFlags: [...flagSet] };
+}
+
+/**
+ * Single-pass O(N) linear comment & docstring extractor across common symbolic languages
+ * (C/JS/TS/Rust/Go, Python/Shell, SQL/Lua/Haskell, HTML/XML, Lisp/Asm, LaTeX, OCaml).
+ */
+export function extractCodeComments(source: string): string[] {
+  const comments: string[] = [];
+  const len = source.length;
+  let i = 0;
+
+  while (i < len) {
+    // Block comments: /* ... */, <!-- ... -->, (* ... *), {- ... -}, """ ... """
+    if (source.startsWith("/*", i)) {
+      const end = source.indexOf("*/", i + 2);
+      const slice = end === -1 ? source.slice(i) : source.slice(i, end + 2);
+      if (slice.trim()) comments.push(slice.trim());
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (source.startsWith("<!--", i)) {
+      const end = source.indexOf("-->", i + 4);
+      const slice = end === -1 ? source.slice(i) : source.slice(i, end + 3);
+      if (slice.trim()) comments.push(slice.trim());
+      i = end === -1 ? len : end + 3;
+      continue;
+    }
+    if (source.startsWith("(*", i)) {
+      const end = source.indexOf("*)", i + 2);
+      const slice = end === -1 ? source.slice(i) : source.slice(i, end + 2);
+      if (slice.trim()) comments.push(slice.trim());
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (source.startsWith("{-", i)) {
+      const end = source.indexOf("-}", i + 2);
+      const slice = end === -1 ? source.slice(i) : source.slice(i, end + 2);
+      if (slice.trim()) comments.push(slice.trim());
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (source.startsWith('"""', i)) {
+      const end = source.indexOf('"""', i + 3);
+      if (end !== -1) {
+        const slice = source.slice(i, end + 3).trim();
+        if (slice) comments.push(slice);
+        i = end + 3;
+        continue;
+      }
+    }
+
+    // Line comments: //, --, #, ;, % (when preceded by start-of-line or whitespace)
+    const prev = i === 0 ? "\n" : source[i - 1]!;
+    const atBoundary = prev === "\n" || prev === " " || prev === "\t";
+    if (
+      source.startsWith("//", i) ||
+      source.startsWith("--", i) ||
+      (atBoundary && (source[i] === "#" || source[i] === ";" || source[i] === "%"))
+    ) {
+      const nl = source.indexOf("\n", i);
+      const slice = (nl === -1 ? source.slice(i) : source.slice(i, nl)).trim();
+      if (slice) comments.push(slice);
+      i = nl === -1 ? len : nl + 1;
+      continue;
+    }
+
+    i += 1;
+  }
+
   return comments;
 }
 
@@ -197,7 +444,7 @@ export function buildCarvingInspectionText(params: {
         ? params.svgVisibleText.join("\n")
         : "(no visible text elements)",
     );
-  } else if (params.medium === "code/source") {
+  } else if (params.medium === "code/source" || params.medium === "math/formal") {
     const comments = extractCodeComments(params.payload);
     sections.push(`[CODE_COMMENTS]`);
     sections.push(comments.length > 0 ? comments.join("\n") : "(no comments detected)");

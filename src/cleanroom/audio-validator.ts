@@ -32,6 +32,8 @@ const ALLOWED_ROOT_KEYS = new Set(["score_schema", "duration_sec", "voices"]);
 const ALLOWED_VOICE_KEYS = new Set(["wave", "notes"]);
 const ALLOWED_NOTE_KEYS = new Set(["hz", "start", "dur", "gain", "attack", "release"]);
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_CONCURRENT_POLYPHONY = 16;
+const MAX_CONCURRENT_SUMMED_GAIN = 1.2;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -40,20 +42,72 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function checkAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, context: string): string | null {
   for (const key of Object.keys(obj)) {
     if (FORBIDDEN_KEYS.has(key) || !allowed.has(key)) {
-      return `Unexpected key "${key}" in ${context}.`;
+      return `Unexpected key in ${context}.`;
     }
   }
   return null;
 }
 
-function checkFiniteRange(value: unknown, min: number, max: number, label: string): { ok: true; value: number } | { ok: false; error: string } {
+function round4(n: number): number {
+  const r = Math.round(n * 10000) / 10000;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function checkFiniteRange(
+  value: unknown,
+  min: number,
+  max: number,
+  label: string,
+): { ok: true; value: number } | { ok: false; error: string } {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return { ok: false, error: `${label} must be a finite number.` };
   }
-  if (value < min || value > max) {
-    return { ok: false, error: `${label} (${value}) out of safe bounds [${min}, ${max}].` };
+  const rounded = round4(value);
+  if (rounded < min || rounded > max) {
+    return { ok: false, error: `${label} (${rounded}) out of safe bounds [${min}, ${max}].` };
   }
-  return { ok: true, value: Math.round(value * 10000) / 10000 };
+  return { ok: true, value: rounded };
+}
+
+/**
+ * Compact readable serializer (~80 bytes/note) so even full 256-note scores remain
+ * comfortably below the 32 KB SCHEMA.md Section 2.1 limit.
+ */
+function formatCompactScoreJson(score: AudioScoreV1): string {
+  const voiceLines = score.voices.map((voice) => {
+    const noteLines = voice.notes.map((n) => `        ${JSON.stringify(n)}`).join(",\n");
+    return `    {\n      "wave": ${JSON.stringify(voice.wave)},\n      "notes": [\n${noteLines}\n      ]\n    }`;
+  });
+  return `{\n  "score_schema": "cave.audio.v1",\n  "duration_sec": ${score.duration_sec},\n  "voices": [\n${voiceLines.join(",\n")}\n  ]\n}\n`;
+}
+
+function checkPolyphonyLimits(allNotes: readonly AudioNote[]): string | null {
+  interface SweepEvent {
+    time: number;
+    deltaNotes: number;
+    deltaGain: number;
+  }
+  const events: SweepEvent[] = [];
+  for (const note of allNotes) {
+    events.push({ time: note.start, deltaNotes: 1, deltaGain: note.gain });
+    events.push({ time: round4(note.start + note.dur), deltaNotes: -1, deltaGain: -note.gain });
+  }
+  // End events (-1) sorted before start events (+1) at identical timestamps.
+  events.sort((a, b) => (a.time !== b.time ? a.time - b.time : a.deltaNotes - b.deltaNotes));
+
+  let activeNotes = 0;
+  let activeGain = 0;
+  for (const ev of events) {
+    activeNotes += ev.deltaNotes;
+    activeGain = Math.max(0, round4(activeGain + ev.deltaGain));
+    if (activeNotes > MAX_CONCURRENT_POLYPHONY) {
+      return `Concurrent polyphony (${activeNotes}) exceeds ear-safe limit of ${MAX_CONCURRENT_POLYPHONY} simultaneous notes.`;
+    }
+    if (activeGain > MAX_CONCURRENT_SUMMED_GAIN) {
+      return `Summed concurrent gain (${activeGain}) exceeds ear-safe limit of ${MAX_CONCURRENT_SUMMED_GAIN}.`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -87,6 +141,7 @@ export function validateAudioScore(rawPayload: string): AudioValidationResult {
 
   let totalNotes = 0;
   const voices: AudioVoice[] = [];
+  const flatNotes: AudioNote[] = [];
 
   for (let vIdx = 0; vIdx < parsed.voices.length; vIdx += 1) {
     const rawVoice = parsed.voices[vIdx];
@@ -125,18 +180,21 @@ export function validateAudioScore(rawPayload: string): AudioValidationResult {
       const hz = checkFiniteRange(rawNote.hz, 40.0, 4000.0, `${ctx}.hz`);
       if (!hz.ok) return { ok: false, error: hz.error };
 
-      if (typeof rawNote.start !== "number" || !Number.isFinite(rawNote.start) || rawNote.start < 0 || rawNote.start >= durationSec) {
+      if (typeof rawNote.start !== "number" || !Number.isFinite(rawNote.start)) {
+        return { ok: false, error: `${ctx}.start must be a finite number.` };
+      }
+      const start = round4(rawNote.start);
+      if (start < 0 || start >= durationSec) {
         return {
           ok: false,
           error: `${ctx}.start must satisfy 0.0 <= start < duration_sec (${durationSec}).`,
         };
       }
-      const start = Math.round(rawNote.start * 10000) / 10000;
 
       const dur = checkFiniteRange(rawNote.dur, 0.05, 30.0, `${ctx}.dur`);
       if (!dur.ok) return { ok: false, error: dur.error };
 
-      if (start + dur.value > durationSec + 0.5) {
+      if (round4(start + dur.value) > round4(durationSec + 0.5)) {
         return {
           ok: false,
           error: `${ctx} exceeds score duration (start + dur <= duration_sec + 0.5).`,
@@ -158,14 +216,16 @@ export function validateAudioScore(rawPayload: string): AudioValidationResult {
           : checkFiniteRange(rawNote.release, 0.01, 8.0, `${ctx}.release`);
       if (!release.ok) return { ok: false, error: release.error };
 
-      notes.push({
+      const note: AudioNote = {
         hz: hz.value,
         start,
         dur: dur.value,
         gain: gain.value,
         attack: attack.value,
         release: release.value,
-      });
+      };
+      notes.push(note);
+      flatNotes.push(note);
     }
 
     voices.push({
@@ -178,6 +238,11 @@ export function validateAudioScore(rawPayload: string): AudioValidationResult {
     return { ok: false, error: "Audio score must contain at least 1 note." };
   }
 
+  const polyphonyErr = checkPolyphonyLimits(flatNotes);
+  if (polyphonyErr) {
+    return { ok: false, error: polyphonyErr };
+  }
+
   const score: AudioScoreV1 = {
     score_schema: "cave.audio.v1",
     duration_sec: durationSec,
@@ -187,6 +252,6 @@ export function validateAudioScore(rawPayload: string): AudioValidationResult {
   return {
     ok: true,
     score,
-    normalizedJson: `${JSON.stringify(score, null, 2)}\n`,
+    normalizedJson: formatCompactScoreJson(score),
   };
 }

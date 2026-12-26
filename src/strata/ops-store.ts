@@ -32,6 +32,7 @@ const SCRYPT_KEYLEN = 32;
 const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 } as const;
 const MAX_TOKEN_LENGTH = 128;
 const MAX_INMEMORY_BUCKETS = 2048;
+const EPHEMERAL_PEPPER_ROTATE_MS = 24 * 3600 * 1000;
 
 export function hashSecretScrypt(secret: string, saltHex?: string): { saltHex: string; hashHex: string } {
   const salt = (saltHex ?? crypto.randomBytes(16).toString("hex")).toLowerCase();
@@ -96,15 +97,30 @@ function parseToken(rawToken: string): { prefix: "agt" | "stw"; keyId: string; s
   return { prefix, keyId, secret };
 }
 
+function validateOptionalRateBound(value: number | undefined, min: number, max: number, name: string): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}.`);
+  }
+  return value;
+}
+
 /**
  * Operational store (`private-runtime/ops.sqlite3`).
- * Strictly Zero-PII: stores only salted cryptographic hashes of keys and transient actor digests.
- * Physically isolated from the Inner Cave read layer and excluded from public Git.
+ * Strictly Zero-PII:
+ * - Steward/agent keys are stored solely as salted scrypt hashes.
+ * - Transient visitor IP hashing uses an ephemeral IN-MEMORY rotating pepper (never persisted
+ *   on disk), preventing offline IPv4 reversal from database backups, and rolls smoothly across
+ *   UTC midnight without a 2x boundary burst.
+ * - Expired submission_events are pruned automatically.
  */
 export class OpsStore {
   private readonly db: SqliteDb;
   private readonly envStewardHash: { saltHex: string; hashHex: string } | null;
-  private readonly actorPepper: string;
+  private readonly keyActorPepper: string;
+  private ephemeralCurrentPepper: string;
+  private ephemeralPrevPepper: string | null = null;
+  private ephemeralPepperRotatedAtMs: number;
   private readonly authFailureBuckets = new Map<string, { count: number; resetAtMs: number }>();
   private readonly rejectionLogBuckets = new Map<string, number>();
 
@@ -121,7 +137,9 @@ export class OpsStore {
       this.envStewardHash = null;
     }
     this.initSchema();
-    this.actorPepper = this.loadOrCreateActorPepper();
+    this.keyActorPepper = this.loadOrCreateKeyPepper();
+    this.ephemeralCurrentPepper = crypto.randomBytes(32).toString("hex");
+    this.ephemeralPepperRotatedAtMs = Date.now();
   }
 
   private initSchema(): void {
@@ -134,8 +152,8 @@ export class OpsStore {
         hash_hex TEXT NOT NULL,
         created_at TEXT NOT NULL,
         revoked_at TEXT,
-        rate_window_hours INTEGER,
-        rate_max_submissions INTEGER
+        rate_window_hours INTEGER CHECK(rate_window_hours IS NULL OR (rate_window_hours >= 1 AND rate_window_hours <= 8760)),
+        rate_max_submissions INTEGER CHECK(rate_max_submissions IS NULL OR (rate_max_submissions >= 1 AND rate_max_submissions <= 1000))
       );
 
       CREATE TABLE IF NOT EXISTS submission_events (
@@ -148,10 +166,14 @@ export class OpsStore {
       CREATE INDEX IF NOT EXISTS idx_submission_events_actor_hall_time
         ON submission_events (actor_hash, hall, created_at);
 
+      CREATE INDEX IF NOT EXISTS idx_submission_events_time
+        ON submission_events (created_at);
+
       CREATE TABLE IF NOT EXISTS content_fingerprints (
-        fingerprint_sha256 TEXT PRIMARY KEY,
+        fingerprint_sha256 TEXT NOT NULL,
         hall TEXT NOT NULL CHECK(hall IN ('inner_cave', 'outer_corridor')),
-        first_seen_at TEXT NOT NULL
+        first_seen_at TEXT NOT NULL,
+        PRIMARY KEY (fingerprint_sha256, hall)
       );
 
       CREATE TABLE IF NOT EXISTS runtime_meta (
@@ -168,9 +190,30 @@ export class OpsStore {
       INSERT OR IGNORE INTO heartbeat (id, last_inspection_at, note)
       VALUES (1, NULL, 'Awaiting first cleanroom inspection.');
     `);
+
+    // Migrate legacy single-column PK on content_fingerprints if present.
+    const pkCols = this.db
+      .all<{ name: string; pk: number }>("PRAGMA table_info(content_fingerprints);")
+      .filter((col) => col.pk > 0);
+    if (pkCols.length === 1 && pkCols[0]?.name === "fingerprint_sha256") {
+      this.db.transaction(() => {
+        this.db.exec(`
+          ALTER TABLE content_fingerprints RENAME TO content_fingerprints_legacy;
+          CREATE TABLE content_fingerprints (
+            fingerprint_sha256 TEXT NOT NULL,
+            hall TEXT NOT NULL CHECK(hall IN ('inner_cave', 'outer_corridor')),
+            first_seen_at TEXT NOT NULL,
+            PRIMARY KEY (fingerprint_sha256, hall)
+          );
+          INSERT OR IGNORE INTO content_fingerprints (fingerprint_sha256, hall, first_seen_at)
+            SELECT fingerprint_sha256, hall, first_seen_at FROM content_fingerprints_legacy;
+          DROP TABLE content_fingerprints_legacy;
+        `);
+      });
+    }
   }
 
-  private loadOrCreateActorPepper(): string {
+  private loadOrCreateKeyPepper(): string {
     const row = this.db.get<{ meta_value: string }>(
       "SELECT meta_value FROM runtime_meta WHERE meta_key = 'actor_pepper';",
     );
@@ -188,15 +231,44 @@ export class OpsStore {
     return saved?.meta_value ?? generated;
   }
 
-  public hashTransientActor(rawIdentifier: string, utcDateDay: string): string {
-    return crypto
-      .createHmac("sha256", this.actorPepper)
-      .update(`${utcDateDay}:${rawIdentifier}`)
+  private rotateEphemeralPepperIfNeeded(nowMs: number): void {
+    if (nowMs - this.ephemeralPepperRotatedAtMs >= EPHEMERAL_PEPPER_ROTATE_MS) {
+      this.ephemeralPrevPepper = this.ephemeralCurrentPepper;
+      this.ephemeralCurrentPepper = crypto.randomBytes(32).toString("hex");
+      this.ephemeralPepperRotatedAtMs = nowMs;
+    }
+  }
+
+  /**
+   * Computes transient, non-reversible in-memory HMAC digests for rate-limiting visitors.
+   * Returns current digest plus previous rotation digest (if any) so rolling rate windows
+   * stay seamless across rotation boundaries without storing any IP pepper on disk.
+   */
+  public hashTransientActorWindow(rawIdentifier: string, now: Date = new Date()): {
+    current: string;
+    allInWindow: readonly string[];
+  } {
+    this.rotateEphemeralPepperIfNeeded(now.getTime());
+    const current = crypto
+      .createHmac("sha256", this.ephemeralCurrentPepper)
+      .update(`visitor:${rawIdentifier}`)
       .digest("hex");
+    if (this.ephemeralPrevPepper) {
+      const prev = crypto
+        .createHmac("sha256", this.ephemeralPrevPepper)
+        .update(`visitor:${rawIdentifier}`)
+        .digest("hex");
+      return { current, allInWindow: [current, prev] };
+    }
+    return { current, allInWindow: [current] };
+  }
+
+  public hashTransientActor(rawIdentifier: string, _utcDateDay?: string): string {
+    return this.hashTransientActorWindow(rawIdentifier).current;
   }
 
   public hashKeyActor(keyId: string): string {
-    return crypto.createHmac("sha256", this.actorPepper).update(`key:${keyId}`).digest("hex");
+    return crypto.createHmac("sha256", this.keyActorPepper).update(`key:${keyId}`).digest("hex");
   }
 
   public issueKey(
@@ -204,6 +276,26 @@ export class OpsStore {
     label: string,
     options: { rateWindowHours?: number; rateMaxSubmissions?: number; now?: Date } = {},
   ): IssuedKey {
+    if (role !== "agent" && role !== "steward") {
+      throw new Error(`Invalid key role: ${String(role)}`);
+    }
+    if (typeof label !== "string") {
+      throw new Error("Key label must be a string.");
+    }
+    const cleanLabel = label.trim().slice(0, 80) || "unnamed";
+    const rateWindowHours = validateOptionalRateBound(
+      options.rateWindowHours,
+      1,
+      8760,
+      "rate_window_hours",
+    );
+    const rateMaxSubmissions = validateOptionalRateBound(
+      options.rateMaxSubmissions,
+      1,
+      1000,
+      "rate_max_submissions",
+    );
+
     const keyId = crypto.randomBytes(6).toString("hex");
     const secret = crypto.randomBytes(24).toString("hex");
     const { saltHex, hashHex } = hashSecretScrypt(secret);
@@ -216,24 +308,27 @@ export class OpsStore {
       ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?);`,
       keyId,
       role,
-      label.trim().slice(0, 80) || "unnamed",
+      cleanLabel,
       saltHex,
       hashHex,
       createdAt,
-      options.rateWindowHours ?? null,
-      options.rateMaxSubmissions ?? null,
+      rateWindowHours,
+      rateMaxSubmissions,
     );
 
     return {
       key_id: keyId,
       role,
-      label: label.trim().slice(0, 80) || "unnamed",
+      label: cleanLabel,
       token: `sl_${prefix}_${keyId}.${secret}`,
       created_at: createdAt,
     };
   }
 
   public revokeKey(keyId: string, now: Date = new Date()): boolean {
+    if (!/^[a-f0-9]{12}$/.test(keyId)) {
+      return false;
+    }
     const result = this.db.run(
       "UPDATE access_keys SET revoked_at = ? WHERE key_id = ? AND revoked_at IS NULL;",
       utcNowIso(now),
@@ -265,10 +360,6 @@ export class OpsStore {
     }
   }
 
-  /**
-   * Coalesces repeated identical rejections from the same actor so abusive floods or
-   * repeated 429 retries cannot bloat `public-strata/gatekeeper-log/` or evict real entries.
-   */
   public shouldLogGatekeeperRejection(
     actorHash: string,
     reasonCode: string,
@@ -423,34 +514,45 @@ export class OpsStore {
     label: string;
     created_at: string;
     revoked_at: string | null;
+    rate_window_hours: number | null;
+    rate_max_submissions: number | null;
   }> {
     return this.db.all(
-      "SELECT key_id, role, label, created_at, revoked_at FROM access_keys ORDER BY created_at DESC;",
+      `SELECT key_id, role, label, created_at, revoked_at, rate_window_hours, rate_max_submissions
+       FROM access_keys ORDER BY created_at DESC;`,
     );
   }
 
   public checkRateLimit(
-    actorHash: string,
+    actorHashes: string | readonly string[],
     hall: GatekeeperHall,
     windowHours: number,
     maxSubmissions: number,
     now: Date = new Date(),
   ): RateLimitResult {
-    const cutoffMs = now.getTime() - windowHours * 3600 * 1000;
+    const safeWindow = Number.isFinite(windowHours) && windowHours >= 1 ? windowHours : 24;
+    const safeLimit = Number.isFinite(maxSubmissions) && maxSubmissions >= 1 ? maxSubmissions : 1;
+    const cutoffMs = now.getTime() - safeWindow * 3600 * 1000;
     const cutoffIso = utcNowIso(new Date(cutoffMs));
+
+    const hashes = typeof actorHashes === "string" ? [actorHashes] : [...actorHashes];
+    if (hashes.length === 0) {
+      return { allowed: true, countInWindow: 0, limit: safeLimit, windowHours: safeWindow };
+    }
+    const placeholders = hashes.map(() => "?").join(", ");
     const row = this.db.get<{ cnt: number }>(
       `SELECT COUNT(*) AS cnt FROM submission_events
-       WHERE actor_hash = ? AND hall = ? AND created_at >= ?;`,
-      actorHash,
+       WHERE actor_hash IN (${placeholders}) AND hall = ? AND created_at >= ?;`,
+      ...hashes,
       hall,
       cutoffIso,
     );
     const countInWindow = Number(row?.cnt ?? 0);
     return {
-      allowed: countInWindow < maxSubmissions,
+      allowed: countInWindow < safeLimit,
       countInWindow,
-      limit: maxSubmissions,
-      windowHours,
+      limit: safeLimit,
+      windowHours: safeWindow,
     };
   }
 
@@ -465,6 +567,9 @@ export class OpsStore {
       hall,
       utcNowIso(now),
     );
+    // Prune stale submission events older than 30 days to uphold Zero-PII & bounded storage.
+    const pruneCutoff = utcNowIso(new Date(now.getTime() - 30 * 24 * 3600 * 1000));
+    this.db.run("DELETE FROM submission_events WHERE created_at < ?;", pruneCutoff);
   }
 
   public hasFingerprint(fingerprintSha256: string, hall: GatekeeperHall): boolean {
@@ -486,6 +591,14 @@ export class OpsStore {
       fingerprintSha256,
       hall,
       utcNowIso(now),
+    );
+  }
+
+  public releaseFingerprint(fingerprintSha256: string, hall: GatekeeperHall): void {
+    this.db.run(
+      "DELETE FROM content_fingerprints WHERE fingerprint_sha256 = ? AND hall = ?;",
+      fingerprintSha256,
+      hall,
     );
   }
 

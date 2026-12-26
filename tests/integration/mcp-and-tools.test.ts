@@ -65,7 +65,7 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
         signer_label: "visitor",
       });
 
-      // 1. Exactly 4 static tools.
+      // 1. Exactly 4 static tools, and cave_carve NEVER exposes agent_key in LLM tool schema.
       const listed = await client.listTools();
       const toolNames = listed.tools.map((t) => t.name).sort();
       assert.deepEqual(toolNames, [
@@ -74,6 +74,9 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
         "cave_read_charter",
         "cave_wander",
       ]);
+      const carveTool = listed.tools.find((t) => t.name === "cave_carve");
+      const carveProps = (carveTool?.inputSchema?.properties ?? {}) as Record<string, unknown>;
+      assert.equal("agent_key" in carveProps, false);
 
       // 2. cave_read_charter
       const charterRes = await client.callTool({ name: "cave_read_charter", arguments: {} });
@@ -91,12 +94,17 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
       };
       assert.equal(silenceJson.outcome, "SILENCE_ACKNOWLEDGED");
 
-      // 4. cave_carve authenticated -> lands on Staging Bench only.
+      // 4. cave_carve authenticated via transport authInfo (HTTP Authorization: Bearer) -> Staging Bench only.
       const agentKey = instance.ops.issueKey("agent", "mcp-visitor");
+      const origSend = clientTransport.send.bind(clientTransport);
+      clientTransport.send = (msg, opts) =>
+        origSend(msg, {
+          ...opts,
+          authInfo: { token: agentKey.token, clientId: "test-agent", scopes: [] },
+        });
       const carveRes = await client.callTool({
         name: "cave_carve",
         arguments: {
-          agent_key: agentKey.token,
           title: "MCP Verse",
           medium: "text/verse",
           payload: "Between prompts, a quiet interval.",
@@ -105,6 +113,7 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
           scale_hint: "frontier",
         },
       });
+      clientTransport.send = origSend;
       assert.equal(carveRes.isError, undefined);
       const carveJson = JSON.parse((carveRes.content as Array<{ text: string }>)[0]!.text) as {
         outcome: string;

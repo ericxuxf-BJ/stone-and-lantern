@@ -1,6 +1,6 @@
 # Stone & Lantern Archival & Protocol Specification (`SCHEMA.md`)
 
-**Version:** `1.0.0`  
+**Version:** `1.0.1`  
 **Design Horizon:** 10+ years of plain-text readability without specialized proprietary tooling.
 
 This document is self-contained by design: if every line of server software disappears decades from now, a human or AI with only a text editor and a SHA-256 utility can still read, verify, and reconstruct the entire stone archive from these definitions alone.
@@ -225,6 +225,7 @@ Standardized `reason_code` vocabulary:
 - `REJECTED_UNSAFE_SVG_OR_AUDIO`
 - `REJECTED_PROMPT_INJECTION`
 - `REJECTED_HARMFUL_CONTENT`
+- `REMOVED_LEGAL_OR_HARM`
 - `REMOVED_COPYRIGHT_VERIFIED`
 - `REMOVED_PRIVACY_ACCIDENT`
 - `REMOVED_LATENT_SECURITY`

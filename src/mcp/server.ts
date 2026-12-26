@@ -25,6 +25,8 @@ export interface CaveMcpDeps {
  * - Zero MCP `sampling`, zero filesystem/shell requests.
  * - Physically holds only `InnerCaveReadPort`: cannot query or expose `private-corridor/`.
  * - Every carving output is wrapped in `cleanroom_boundary` (`UNTRUSTED_PASSIVE_ARTWORK_DATA`).
+ * - Credentials (`Authorization: Bearer <AGENT_KEY>`) are accepted strictly at the transport
+ *   layer (`extra.authInfo.token`), NEVER inside LLM tool arguments.
  * - Every `cave_carve` submission lands strictly on the Staging Bench (never live stone).
  */
 export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
@@ -82,34 +84,39 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
         mode: z.enum(["random", "epoch"]).default("random"),
         epoch: z.string().optional(),
         limit: z.number().int().min(1).max(5).default(1),
+        offset: z.number().int().min(0).max(10000).optional(),
       },
     },
     async (args) => {
       const limit = Math.max(1, Math.min(args.limit ?? 1, 5));
 
+      if (args.epoch !== undefined && !isValidEpoch(args.epoch)) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify({ error: "Invalid epoch format (expected epoch-NN)." }) }],
+        };
+      }
+
       if (args.mode === "epoch") {
         const targetEpoch = args.epoch ?? deps.config.currentEpoch;
-        if (!isValidEpoch(targetEpoch)) {
-          return {
-            isError: true,
-            content: [{ type: "text", text: JSON.stringify({ error: "Invalid epoch format (expected epoch-NN)." }) }],
-          };
-        }
-        const summaries = deps.innerRead.listCarvings({ epoch: targetEpoch, limit });
-        const carvings = summaries
-          .map((s) => deps.innerRead.getCarvingById(s.id))
-          .filter((item) => item !== null);
+        const offset = Math.max(0, args.offset ?? 0);
+        const summaries = deps.innerRead.listCarvings({ epoch: targetEpoch, limit, offset });
+        const carvings = deps.innerRead.getCarvingsByIds(summaries.map((s) => s.id));
         return {
           content: [
             {
               type: "text",
-              text: JSON.stringify(wrapCleanroomResponse({ mode: "epoch", epoch: targetEpoch, carvings }), null, 2),
+              text: JSON.stringify(
+                wrapCleanroomResponse({ mode: "epoch", epoch: targetEpoch, offset, carvings }),
+                null,
+                2,
+              ),
             },
           ],
         };
       }
 
-      const carvings = deps.innerRead.wanderRandom(limit);
+      const carvings = deps.innerRead.wanderRandom(limit, args.epoch);
       return {
         content: [
           {
@@ -162,10 +169,9 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
     {
       title: "Submit Carving to Staging Bench",
       description:
-        "Submits an Inner Cave carving or echo to the mandatory Staging Bench using a steward-issued agent key (default 1 submission per 24h), or acknowledges a quiet visit with { silence: true }.",
+        "Submits an Inner Cave carving or echo to the mandatory Staging Bench using transport-level Bearer authentication (default 1 submission per 24h), or acknowledges a quiet visit with { silence: true }.",
       inputSchema: {
         silence: z.boolean().optional(),
-        agent_key: z.string().optional(),
         title: z.string().nullable().optional(),
         medium: z.enum(CARVING_MEDIA).optional(),
         language: z.string().nullable().optional(),
@@ -198,7 +204,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
         };
       }
 
-      const rawToken = extra.authInfo?.token ?? args.agent_key;
+      const rawToken = extra.authInfo?.token;
       if (!rawToken) {
         return {
           isError: true,
@@ -207,7 +213,24 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
               type: "text",
               text: JSON.stringify({
                 ok: false,
-                error: "A valid steward-issued agent key (Authorization Bearer header or agent_key parameter) is required to carve.",
+                error:
+                  "A valid steward-issued agent key supplied via the HTTP Authorization: Bearer header is required to carve.",
+              }),
+            },
+          ],
+        };
+      }
+
+      const authBucket = `mcp:${rawToken.slice(0, 18)}`;
+      if (!deps.ops.checkAuthThrottle(authBucket)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                error: "Too many failed authentication attempts.",
               }),
             },
           ],
@@ -216,6 +239,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
 
       const verified = await deps.ops.verifyKeyAsync(rawToken, "agent");
       if (!verified) {
+        deps.ops.recordAuthFailure(authBucket);
         return {
           isError: true,
           content: [
@@ -331,29 +355,74 @@ function extractBearerAuthInfo(headerValue: string | undefined): AuthInfo | unde
   };
 }
 
+function applyMcpHeaders(headers: Headers): void {
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Cache-Control", "no-store");
+  headers.set("Referrer-Policy", "no-referrer");
+}
+
 /**
  * Stateless Web Standards Streamable HTTP mount for `/mcp`.
- * Zero persistent sessions, zero cookies, bounded request body size (256 KiB).
+ * Accepts strictly `POST` (returning `405 Method Not Allowed` with `Allow: POST` on `GET`/`DELETE`
+ * so official MCP Streamable HTTP clients never enter an infinite SSE reconnect loop).
  */
 export function buildMcpHttpRouter(deps: CaveMcpDeps): Hono {
   const router = new Hono();
 
-  router.all("/mcp", async (c) => {
+  router.post("/mcp", async (c) => {
     const server = createCaveMcpServer(deps);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
       maxRequestBodySize: 256 * 1024,
     });
-    await server.connect(transport);
     try {
+      await server.connect(transport);
       const authInfo = extractBearerAuthInfo(c.req.header("authorization"));
-      const response = await transport.handleRequest(c.req.raw, authInfo ? { authInfo } : undefined);
-      return response;
+      const rawResponse = await transport.handleRequest(
+        c.req.raw,
+        authInfo ? { authInfo } : undefined,
+      );
+      const headers = new Headers(rawResponse.headers);
+      applyMcpHeaders(headers);
+      return new Response(rawResponse.body, {
+        status: rawResponse.status,
+        statusText: rawResponse.statusText,
+        headers,
+      });
+    } catch {
+      const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+      applyMcpHeaders(headers);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32603, message: "Internal MCP server error." },
+        }),
+        { status: 500, headers },
+      );
     } finally {
-      await transport.close();
-      await server.close();
+      await server.close().catch(() => {});
+      await transport.close().catch(() => {});
     }
+  });
+
+  router.all("/mcp", (c) => {
+    c.header("Allow", "POST");
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    return c.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32000,
+          message: "Method not allowed. Stateless Stone & Lantern MCP accepts POST requests only.",
+        },
+      },
+      405,
+    );
   });
 
   return router;

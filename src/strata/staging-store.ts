@@ -128,7 +128,7 @@ export class StagingStore {
     return row ? hydrateRow(row) : null;
   }
 
-  public list(options: { status?: StagingStatus; hall?: GatekeeperHall; limit?: number } = {}): StagingItem[] {
+  public list(options: { status?: StagingStatus; hall?: GatekeeperHall; limit?: number; offset?: number } = {}): StagingItem[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -143,10 +143,11 @@ export class StagingStore {
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
-    params.push(limit);
+    const offset = Math.max(0, options.offset ?? 0);
+    params.push(limit, offset);
 
     const rows = this.db.all<StagingRow>(
-      `SELECT * FROM staging_queue ${where} ORDER BY submitted_at ASC LIMIT ?;`,
+      `SELECT * FROM staging_queue ${where} ORDER BY submitted_at ASC LIMIT ? OFFSET ?;`,
       ...params,
     );
     return rows.map(hydrateRow);

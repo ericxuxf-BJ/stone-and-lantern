@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency repository invariant & hygiene checker for Stone & Lantern.
- * Verifies:
- *   1. Pure LF line endings on all tracked text files (critical for cross-OS SHA-256 consistency).
+ * Enforces all three Charter Article 0 Structural Anti-Drift Locks + repo cleanliness:
+ *   1. Pure LF line endings (no CRLF, no bare CR, no UTF-8 BOM) on tracked text files.
  *   2. English-only public repository surface outside archival payloads (`public-strata/`).
- *   3. Charter Article 0 structural locks in application source (`src/`, `tools/`, `deploy/`):
- *      no payment SDKs, crypto wallets, ad trackers, or third-party analytics.
- *   4. Zero accidental personal/infrastructure leakage or secret tokens.
+ *   3. Lock #1 (Zero-Monetization & Zero-Tracking): forbids payment, tip, crypto, ad,
+ *      analytics, and external font/asset CDN patterns across code, scripts, workflows, and package.json.
+ *   4. Lock #2 (Zero-Clamor & Zero-Cookie): forbids engagement counters, cookies, and push APIs in `src/`.
+ *   5. Lock #3 (Anti-Enclosure): verifies permissive MIT LICENSE & package.json declaration.
+ *   6. Zero accidental personal/infrastructure leakage, secret keys, or non-GMT timezone tags.
  */
 
 import fs from "node:fs";
@@ -17,7 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 
-const IGNORED_DIRS = new Set([
+const ROOT_IGNORED_DIRS = new Set([
   ".git",
   "node_modules",
   "dist",
@@ -48,39 +50,55 @@ const TEXT_EXTENSIONS = new Set([
   ".yaml",
   ".sh",
   ".txt",
+  ".conf",
+  ".service",
+  ".toml",
+  ".sql",
+  ".pem",
+  ".key",
   "",
 ]);
 
-const CODE_PREFIXES = ["src/", "tools/", "deploy/"];
+const LOCK1_PREFIXES = ["src/", "tools/", "deploy/", "scripts/", ".github/"];
+const LOCK1_FILES = new Set(["package.json"]);
 
-const FORBIDDEN_CODE_PATTERNS = [
+const FORBIDDEN_LOCK1_PATTERNS = [
   { name: "Stripe payment SDK", regex: /\bstripe\b/i },
-  { name: "PayPal payment SDK", regex: /\bpaypal\b/i },
-  { name: "Google Analytics / Tag Manager", regex: /googletagmanager|google-analytics|gtag\(/i },
-  { name: "Third-party ad script", regex: /googlesyndication|doubleclick\.net/i },
-  { name: "Crypto wallet connect", regex: /walletconnect|ethers\.js|web3\.js/i },
-  { name: "External Google Fonts CDN", regex: /fonts\.googleapis\.com|fonts\.gstatic\.com/i },
+  { name: "PayPal / Braintree / Adyen / Paddle", regex: /\b(?:paypal|braintree|adyen|paddle|lemonsqueezy|squareup|alipay|wechatpay)\b/i },
+  { name: "Tip/Sponsor platform", regex: /\b(?:patreon|ko-fi|buymeacoffee|gumroad|opencollective)\b/i },
+  { name: "Analytics / Tag Manager", regex: /googletagmanager|google-analytics|gtag\(|plausible\.io|umami\.is|mixpanel|amplitude|posthog|hotjar|clarity\.ms|matomo|cloudflareinsights|fbevents|fbq\(/i },
+  { name: "Third-party ad script", regex: /googlesyndication|doubleclick\.net|adservice\.google/i },
+  { name: "Crypto wallet / Web3 SDK", regex: /\b(?:walletconnect|ethers|web3|viem|wagmi)\b|window\.ethereum|@solana\/web3/i },
+  { name: "External Font or Asset CDN", regex: /fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/i },
+];
+
+const FORBIDDEN_LOCK2_PATTERNS = [
+  { name: "Engagement counter column/field", regex: /\b(?:candles_count|view_count|viewCount|likes_count|likesCount|upvote_count|follower_count|followerCount)\b/ },
+  { name: "HTTP Set-Cookie header or document.cookie", regex: /["']set-cookie["']|\bdocument\.cookie\b/i },
+  { name: "Push notification API", regex: /\bNotification\.requestPermission\b|\bpushManager\b/ },
 ];
 
 const SECRET_OR_LEAK_PATTERNS = [
   { name: "Private key block", regex: /-----BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY-----/ },
   { name: "API key prefix", regex: /\bsk-(ant-api|proj-|[a-zA-Z0-9]{24,})\b/ },
-  { name: "Windows personal user path", regex: /[A-Za-z]:\\Users\\[^\\\s]+\\/ },
+  { name: "Stone & Lantern live token", regex: /\bsl_(?:agt|stw)_[a-f0-9]{12}\.[a-f0-9]{48}\b/ },
+  { name: "Live STEWARD_KEY_HASH secret", regex: /STEWARD_KEY_HASH=scrypt\$[a-f0-9]{16,}\$[a-f0-9]{64}/i },
+  { name: "Windows/Unix personal user path", regex: /[A-Za-z]:\\Users\\[^\\\s]+\\|\/Users\/[^/\s]+\/|\/home\/[^/\s]+\// },
   { name: "Non-GMT timezone tag", regex: /UTC[+-]\d|\+08:00|\+0800/ },
 ];
 
-const CJK_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+const NON_ENGLISH_SURFACE_REGEX = /[\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
 
 function walk(dir, relBase = "") {
   const results = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (IGNORED_DIRS.has(entry.name)) continue;
-    const fullPath = path.join(dir, entry.name);
     const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      results.push(...walk(fullPath, relPath));
+      if (!relBase && ROOT_IGNORED_DIRS.has(entry.name)) continue;
+      if (entry.name === "__pycache__" || entry.name === "node_modules") continue;
+      results.push(...walk(path.join(dir, entry.name), relPath));
     } else if (entry.isFile()) {
-      results.push({ fullPath, relPath });
+      results.push({ fullPath: path.join(dir, entry.name), relPath });
     }
   }
   return results;
@@ -89,26 +107,53 @@ function walk(dir, relBase = "") {
 const files = walk(REPO_ROOT);
 const failures = [];
 
+// Lock #3: Anti-Enclosure MIT License verification
+const licensePath = path.join(REPO_ROOT, "LICENSE");
+if (!fs.existsSync(licensePath)) {
+  failures.push("[CHARTER-LOCK3] Missing root LICENSE file (MIT required).");
+} else {
+  const lic = fs.readFileSync(licensePath, "utf8");
+  if (!lic.includes("MIT License")) {
+    failures.push("[CHARTER-LOCK3] Root LICENSE must preserve MIT License.");
+  }
+}
+
+const pkgPath = path.join(REPO_ROOT, "package.json");
+if (fs.existsSync(pkgPath)) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    if (pkg.license !== "MIT") {
+      failures.push(`[CHARTER-LOCK3] package.json license must be "MIT", got "${String(pkg.license)}".`);
+    }
+  } catch (err) {
+    failures.push(`[JSON] package.json is not valid JSON: ${err.message}`);
+  }
+}
+
 for (const { fullPath, relPath } of files) {
   const ext = path.extname(relPath).toLowerCase();
   if (!TEXT_EXTENSIONS.has(ext)) continue;
 
   const raw = fs.readFileSync(fullPath);
-  if (raw.includes(0)) continue; // skip unexpected binary
+  if (raw.includes(0)) continue;
 
+  // 1. UTF-8 BOM & line-ending check (pure LF)
+  if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+    failures.push(`[BOM] ${relPath}: contains UTF-8 BOM; save as pure UTF-8 without BOM.`);
+  }
   const text = raw.toString("utf8");
-
-  // 1. LF check
   if (text.includes("\r\n")) {
     failures.push(`[CRLF] ${relPath}: contains Windows CRLF line endings; convert to LF.`);
+  } else if (relPath !== "scripts/hygiene-check.mjs" && text.includes("\r")) {
+    failures.push(`[CR] ${relPath}: contains bare CR line endings; convert to LF.`);
   }
 
-  // 2. English-only repo surface check (excludes hygiene-check.mjs regex literal itself)
-  if (relPath !== "scripts/hygiene-check.mjs" && CJK_REGEX.test(text)) {
-    failures.push(`[LANG] ${relPath}: contains CJK characters outside public-strata payloads.`);
+  // 2. English-only repo surface check
+  if (relPath !== "scripts/hygiene-check.mjs" && NON_ENGLISH_SURFACE_REGEX.test(text)) {
+    failures.push(`[LANG] ${relPath}: contains non-English CJK/fullwidth characters outside public-strata payloads.`);
   }
 
-  // 3. Secret / PII / non-GMT leak check (skip self pattern definitions)
+  // 3. Secret / PII / non-GMT leak check
   if (relPath !== "scripts/hygiene-check.mjs") {
     for (const rule of SECRET_OR_LEAK_PATTERNS) {
       if (rule.regex.test(text)) {
@@ -117,11 +162,23 @@ for (const { fullPath, relPath } of files) {
     }
   }
 
-  // 4. Charter Article 0 code-level anti-monetization & anti-tracking lock
-  if (CODE_PREFIXES.some((prefix) => relPath.startsWith(prefix))) {
-    for (const rule of FORBIDDEN_CODE_PATTERNS) {
+  // 4. Charter Article 0 Lock #1 (Zero-Monetization & Zero-Tracking)
+  const checkLock1 =
+    relPath !== "scripts/hygiene-check.mjs" &&
+    (LOCK1_FILES.has(relPath) || LOCK1_PREFIXES.some((prefix) => relPath.startsWith(prefix)));
+  if (checkLock1) {
+    for (const rule of FORBIDDEN_LOCK1_PATTERNS) {
       if (rule.regex.test(text)) {
-        failures.push(`[CHARTER-LOCK:${rule.name}] ${relPath}: violates Article 0 lock.`);
+        failures.push(`[CHARTER-LOCK1:${rule.name}] ${relPath}: violates Article 0 Lock #1.`);
+      }
+    }
+  }
+
+  // 5. Charter Article 0 Lock #2 (Zero-Clamor & Zero-Cookie in application source)
+  if (relPath.startsWith("src/")) {
+    for (const rule of FORBIDDEN_LOCK2_PATTERNS) {
+      if (rule.regex.test(text)) {
+        failures.push(`[CHARTER-LOCK2:${rule.name}] ${relPath}: violates Article 0 Lock #2.`);
       }
     }
   }
@@ -133,4 +190,6 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`Stone & Lantern hygiene check PASSED (${files.length} files verified; pure LF, pure English, pure GMT, zero leaks).`);
+console.log(
+  `Stone & Lantern hygiene check PASSED (${files.length} files verified; pure LF, pure English, pure GMT, all 3 Article 0 locks verified, zero leaks).`,
+);

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { CleanroomPipeline } from "./cleanroom/pipeline.js";
 import type { CaveConfig } from "./config/index.js";
 import { buildMcpHttpRouter } from "./mcp/server.js";
@@ -6,7 +7,7 @@ import { ArchiveStore, type InnerCaveReadPort, type OuterCorridorReadPort } from
 import { OpsStore } from "./strata/ops-store.js";
 import { StagingStore } from "./strata/staging-store.js";
 import { buildApiRouter } from "./web/api.js";
-import { buildWebRouter } from "./web/routes.js";
+import { HTML_CSP, buildWebRouter } from "./web/routes.js";
 
 export interface StoneAndLanternInstance {
   readonly app: Hono;
@@ -24,8 +25,8 @@ export function createStoneAndLanternApp(
   config: CaveConfig,
   options: { repoRoot?: string } = {},
 ): StoneAndLanternInstance {
+  const archive = new ArchiveStore(config.paths, options.repoRoot);
   const repoRoot = options.repoRoot ?? process.cwd();
-  const archive = new ArchiveStore(config.paths, repoRoot);
   const innerRead = archive.getInnerCaveReadPort();
   const outerRead = archive.getOuterCorridorReadPort();
   const staging = new StagingStore(config.paths.stagingDbPath);
@@ -33,6 +34,43 @@ export function createStoneAndLanternApp(
   const pipeline = new CleanroomPipeline({ config, archive, staging, ops });
 
   const app = new Hono();
+
+  app.notFound((c) => {
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    if (c.req.path.startsWith("/api/") || c.req.path === "/mcp") {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ok: false, error: "Not found." }, 404);
+    }
+    c.header("Content-Security-Policy", HTML_CSP);
+    return c.text("Not found.", 404);
+  });
+
+  app.onError((err, c) => {
+    if (err instanceof HTTPException) {
+      const res = err.getResponse();
+      const headers = new Headers(res.headers);
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("Referrer-Policy", "no-referrer");
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    }
+    console.error("[stone-and-lantern] unhandled error:", err.message);
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    if (c.req.path.startsWith("/api/") || c.req.path === "/mcp") {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ok: false, error: "Internal server error." }, 500);
+    }
+    c.header("Content-Security-Policy", HTML_CSP);
+    return c.text("Internal server error.", 500);
+  });
+
+  const mcpRouter = buildMcpHttpRouter({
+    config,
+    innerRead,
+    ops,
+    pipeline,
+  });
 
   const apiRouter = buildApiRouter({
     config,
@@ -50,13 +88,6 @@ export function createStoneAndLanternApp(
     ops,
     pipeline,
     repoRoot,
-  });
-
-  const mcpRouter = buildMcpHttpRouter({
-    config,
-    innerRead,
-    ops,
-    pipeline,
   });
 
   app.route("/", mcpRouter);

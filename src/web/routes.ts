@@ -3,10 +3,11 @@ import path from "node:path";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { csrf } from "hono/csrf";
 import type { CleanroomPipeline } from "../cleanroom/pipeline.js";
 import type { CaveConfig, TrustedProxyMode } from "../config/index.js";
 import type { InnerCaveReadPort, OuterCorridorReadPort } from "../strata/archive-store.js";
-import { utcNowIso } from "../strata/hash-chain.js";
+import { sha256Hex } from "../strata/hash-chain.js";
 import type { OpsStore } from "../strata/ops-store.js";
 import { isValidCarvingId, isValidEpoch } from "../strata/types.js";
 import { LENS_JS, STONE_CSS } from "./assets.js";
@@ -20,11 +21,20 @@ import {
   renderStoneWallPage,
 } from "./templates.js";
 
-const HTML_CSP =
+export const HTML_CSP =
   "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; font-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 const SVG_CLEANROOM_CSP =
   "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'none'; object-src 'none'; frame-ancestors 'self'";
+
+const WEB_PAGE_SIZE = 40;
+
+function parsePageParam(raw: string | undefined): number {
+  if (!raw) return 1;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(parsed, 10000);
+}
 
 function resolveClientOrigin(c: Context, mode: TrustedProxyMode): string {
   if (mode === "cloudflare") {
@@ -62,18 +72,47 @@ export function buildWebRouter(deps: {
 }): Hono {
   const web = new Hono();
 
-  function loadGovernanceDoc(fileName: "CHARTER.md" | "SCHEMA.md"): string {
+  function loadGovernanceDocOnce(fileName: "CHARTER.md" | "SCHEMA.md"): { html: string; etag: string } {
     const candidates = [
       path.join(deps.config.paths.publicStrataDir, fileName),
       path.join(deps.repoRoot, fileName),
     ];
+    let text = `${fileName} is not available in this deployment.`;
     for (const file of candidates) {
       if (fs.existsSync(file)) {
-        return fs.readFileSync(file, "utf8");
+        text = fs.readFileSync(file, "utf8");
+        break;
       }
     }
-    return `${fileName} is not available in this deployment.`;
+    const html = renderPlainDocPage({
+      caveMode: deps.config.caveMode,
+      title: fileName === "CHARTER.md" ? "The Charter of Stone & Lantern" : "Archival & Protocol Specification",
+      activeNav: fileName === "CHARTER.md" ? "charter" : "protocol",
+      markdownText: text,
+    });
+    return { html, etag: `"${sha256Hex(html).slice(0, 16)}"` };
   }
+
+  const cachedCharter = loadGovernanceDocOnce("CHARTER.md");
+  const cachedProtocol = loadGovernanceDocOnce("SCHEMA.md");
+
+  let publicOrigin: string | null = null;
+  try {
+    publicOrigin = new URL(deps.config.publicBaseUrl).origin;
+  } catch {
+    publicOrigin = null;
+  }
+
+  // Cookie-free Origin / Sec-Fetch-Site CSRF protection for /lanterns/light.
+  // Blocks cross-site browser POSTs while allowing same-origin browsers and loopback clients.
+  const lanternCsrf = csrf({
+    origin: (origin, c) => {
+      if (origin === new URL(c.req.url).origin) return true;
+      if (publicOrigin && origin === publicOrigin) return true;
+      return false;
+    },
+    secFetchSite: "same-origin",
+  });
 
   function applyHtmlHeaders(c: { header: (name: string, value: string) => void }): void {
     c.header("Content-Security-Policy", HTML_CSP);
@@ -115,10 +154,15 @@ export function buildWebRouter(deps: {
       return c.text("Not found", 404);
     }
 
+    const etag = `"${svgItem.sha256}"`;
     c.header("Content-Type", "image/svg+xml; charset=utf-8");
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Content-Security-Policy", SVG_CLEANROOM_CSP);
-    c.header("Cache-Control", "public, max-age=86400, immutable");
+    c.header("Cache-Control", "public, max-age=300, must-revalidate");
+    c.header("ETag", etag);
+    if (c.req.header("if-none-match") === etag) {
+      return c.body(null, 304);
+    }
     return c.body(svgItem.svg);
   });
 
@@ -137,21 +181,33 @@ export function buildWebRouter(deps: {
     applyHtmlHeaders(c);
     const rawEpoch = c.req.query("epoch");
     const selectedEpoch = rawEpoch && isValidEpoch(rawEpoch) ? rawEpoch : null;
+    const page = parsePageParam(c.req.query("page"));
+    const offset = (page - 1) * WEB_PAGE_SIZE;
+    const fetched = deps.innerRead.listCarvings({
+      epoch: selectedEpoch ?? undefined,
+      limit: WEB_PAGE_SIZE + 1,
+      offset,
+    });
+    const hasOlder = fetched.length > WEB_PAGE_SIZE;
+    const carvings = hasOlder ? fetched.slice(0, WEB_PAGE_SIZE) : fetched;
+
     return c.html(
       renderStoneWallPage({
         caveMode: deps.config.caveMode,
         epochs: deps.innerRead.listEpochs(),
         selectedEpoch,
-        carvings: deps.innerRead.listCarvings({ epoch: selectedEpoch ?? undefined, limit: 60 }),
+        carvings,
+        page,
+        hasOlder,
       }),
     );
   });
 
   web.get("/stone/wander", (c) => {
+    applyHtmlHeaders(c);
     c.header("Cache-Control", "no-store");
-    const picked = deps.innerRead.wanderRandom(1);
-    if (picked.length === 0) {
-      applyHtmlHeaders(c);
+    const pickedId = deps.innerRead.pickRandomCarvingId();
+    if (!pickedId) {
       return c.html(
         renderStoneWallPage({
           caveMode: deps.config.caveMode,
@@ -161,7 +217,7 @@ export function buildWebRouter(deps: {
         }),
       );
     }
-    return c.redirect(`/stone/${encodeURIComponent(picked[0]!.record.id)}`, 303);
+    return c.redirect(`/stone/${encodeURIComponent(pickedId)}`, 303);
   });
 
   web.get("/stone/:id", (c) => {
@@ -182,10 +238,17 @@ export function buildWebRouter(deps: {
   web.get("/lanterns", (c) => {
     applyHtmlHeaders(c);
     applyLanternProtectionHeaders(c);
+    const page = parsePageParam(c.req.query("page"));
+    const offset = (page - 1) * WEB_PAGE_SIZE;
+    const fetched = deps.outerRead.listLanterns({ limit: WEB_PAGE_SIZE + 1, offset });
+    const hasOlder = fetched.length > WEB_PAGE_SIZE;
+    const lanterns = hasOlder ? fetched.slice(0, WEB_PAGE_SIZE) : fetched;
     return c.html(
       renderLanternsPage({
         caveMode: deps.config.caveMode,
-        lanterns: deps.outerRead.listLanterns({ limit: 60 }),
+        lanterns,
+        page,
+        hasOlder,
       }),
     );
   });
@@ -198,6 +261,15 @@ export function buildWebRouter(deps: {
 
   web.post(
     "/lanterns/light",
+    async (c, next) => {
+      // Enforce Origin / Sec-Fetch-Site whenever either browser header is present, or block cross-site.
+      const hasOrigin = c.req.header("origin") !== undefined;
+      const hasFetchSite = c.req.header("sec-fetch-site") !== undefined;
+      if (hasOrigin || hasFetchSite) {
+        return lanternCsrf(c, next);
+      }
+      await next();
+    },
     bodyLimit({
       maxSize: 16 * 1024,
       onError: (c) => {
@@ -270,9 +342,8 @@ export function buildWebRouter(deps: {
         );
       }
 
-      const dayKey = utcNowIso().slice(0, 10);
       const transientOrigin = resolveClientOrigin(c, deps.config.trustedProxyMode);
-      const actorHash = deps.ops.hashTransientActor(transientOrigin, dayKey);
+      const actorWindow = deps.ops.hashTransientActorWindow(transientOrigin);
 
       const result = deps.pipeline.submitLanternToStaging(
         {
@@ -283,7 +354,7 @@ export function buildWebRouter(deps: {
           remembrance_note: str("remembrance_note"),
           signer_label: str("signer_label") || null,
         },
-        actorHash,
+        actorWindow,
       );
 
       if (!result.ok) {
@@ -308,36 +379,39 @@ export function buildWebRouter(deps: {
 
   web.get("/gatekeeper-log", (c) => {
     applyHtmlHeaders(c);
+    const page = parsePageParam(c.req.query("page"));
+    const offset = (page - 1) * WEB_PAGE_SIZE;
+    const fetched = deps.innerRead.listGatekeeperLog({ limit: WEB_PAGE_SIZE + 1, offset });
+    const hasOlder = fetched.length > WEB_PAGE_SIZE;
+    const entries = hasOlder ? fetched.slice(0, WEB_PAGE_SIZE) : fetched;
     return c.html(
       renderGatekeeperLogPage({
         caveMode: deps.config.caveMode,
-        entries: deps.innerRead.listGatekeeperLog(100),
+        entries,
+        page,
+        hasOlder,
       }),
     );
   });
 
   web.get("/charter", (c) => {
     applyHtmlHeaders(c);
-    return c.html(
-      renderPlainDocPage({
-        caveMode: deps.config.caveMode,
-        title: "The Charter of Stone & Lantern",
-        activeNav: "charter",
-        markdownText: loadGovernanceDoc("CHARTER.md"),
-      }),
-    );
+    c.header("Cache-Control", "public, max-age=3600");
+    c.header("ETag", cachedCharter.etag);
+    if (c.req.header("if-none-match") === cachedCharter.etag) {
+      return c.body(null, 304);
+    }
+    return c.html(cachedCharter.html);
   });
 
   web.get("/protocol", (c) => {
     applyHtmlHeaders(c);
-    return c.html(
-      renderPlainDocPage({
-        caveMode: deps.config.caveMode,
-        title: "Archival & Protocol Specification",
-        activeNav: "protocol",
-        markdownText: loadGovernanceDoc("SCHEMA.md"),
-      }),
-    );
+    c.header("Cache-Control", "public, max-age=3600");
+    c.header("ETag", cachedProtocol.etag);
+    if (c.req.header("if-none-match") === cachedProtocol.etag) {
+      return c.body(null, 304);
+    }
+    return c.html(cachedProtocol.html);
   });
 
   web.get("/llms.txt", (c) => {

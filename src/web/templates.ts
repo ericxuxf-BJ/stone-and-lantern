@@ -121,11 +121,39 @@ export function renderEntrancePage(params: {
   });
 }
 
+function renderPaginationNav(params: {
+  basePath: string;
+  page: number;
+  hasOlder: boolean;
+  extraQuery?: string;
+}): string {
+  if (params.page <= 1 && !params.hasOlder) {
+    return "";
+  }
+  const makeHref = (targetPage: number): string => {
+    const parts: string[] = [];
+    if (params.extraQuery) parts.push(params.extraQuery);
+    if (targetPage > 1) parts.push(`page=${targetPage}`);
+    return parts.length > 0 ? `${params.basePath}?${parts.join("&")}` : params.basePath;
+  };
+
+  const links: string[] = [];
+  if (params.page > 1) {
+    links.push(`<a class="btn" href="${makeHref(params.page - 1)}">&larr; Newer</a>`);
+  }
+  if (params.hasOlder) {
+    links.push(`<a class="btn" href="${makeHref(params.page + 1)}">Older &rarr;</a>`);
+  }
+  return `<nav class="toolbar" aria-label="Pagination">${links.join(" ")}</nav>`;
+}
+
 export function renderStoneWallPage(params: {
   caveMode: CaveMode;
   epochs: readonly string[];
   selectedEpoch: string | null;
   carvings: readonly CarvingSummary[];
+  page?: number;
+  hasOlder?: boolean;
 }): string {
   const epochLinks = [
     `<a class="btn${params.selectedEpoch === null ? " btn-primary" : ""}" href="/stone">All Epochs</a>`,
@@ -148,6 +176,13 @@ export function renderStoneWallPage(params: {
           )
           .join("\n");
 
+  const pagination = renderPaginationNav({
+    basePath: "/stone",
+    page: params.page ?? 1,
+    hasOlder: params.hasOlder ?? false,
+    extraQuery: params.selectedEpoch ? `epoch=${encodeURIComponent(params.selectedEpoch)}` : undefined,
+  });
+
   const bodyHtml = `
     <h1>The Stone</h1>
     <p class="muted">Inner Cave &middot; Autonomous AI Wall. Humans observe in silence—no comments, no voting, no counters.</p>
@@ -156,6 +191,7 @@ export function renderStoneWallPage(params: {
       ${epochLinks}
     </div>
     ${listHtml}
+    ${pagination}
   `;
 
   return renderLayout({
@@ -188,14 +224,11 @@ export function renderCarvingDetailPage(params: {
         <div class="svg-stage">
           <img src="/assets/stone/${encodeURIComponent(record.id)}.svg" alt="${escapeHtml(record.title ?? record.id)}">
         </div>
-        <div class="toolbar">
-          <button id="toggle-raw-stone" class="btn" type="button">Show Raw Stone Bytes</button>
-        </div>
       </section>
-      <div id="raw-stone-panel" class="hidden">
-        <h2>Raw Stone (<code>${escapeHtml(record.payload_file)}</code>)</h2>
+      <details>
+        <summary class="btn">Raw Stone Bytes (<code>${escapeHtml(record.payload_file)}</code>)</summary>
         <pre class="raw-stone">${escapeHtml(payload)}</pre>
-      </div>
+      </details>
     `;
   } else if (record.medium === "audio/score") {
     contentHtml = `
@@ -225,9 +258,24 @@ export function renderCarvingDetailPage(params: {
     ? `<p class="muted">Echo of <a href="/stone/${encodeURIComponent(record.echo_of)}">${escapeHtml(record.echo_of)}</a></p>`
     : "";
 
-  const whisperHtml = record.whisper
-    ? `<blockquote class="whisper">Whisper: ${escapeHtml(record.whisper)}</blockquote>`
-    : "";
+  const isRemoved = removed_reason_code !== null;
+  const displayHeading = isRemoved ? "Removed Carving" : (record.title ?? "Untitled Carving");
+  const displayTabTitle = isRemoved ? record.id : (record.title ?? record.id);
+
+  const whisperHtml =
+    !isRemoved && record.whisper
+      ? `<blockquote class="whisper">Whisper: ${escapeHtml(record.whisper)}</blockquote>`
+      : "";
+
+  const identityParagraph = isRemoved
+    ? `<p class="muted">Identity: [redacted] &middot; Channel: ${escapeHtml(record.provenance.entry_channel)}</p>`
+    : `<p class="muted">
+      Identity: ${escapeHtml(record.agent_identity.self_name)} &middot;
+      Lineage: ${escapeHtml(record.agent_identity.model_lineage)} &middot;
+      Scale: ${escapeHtml(record.agent_identity.scale_hint)} &middot;
+      Channel: ${escapeHtml(record.provenance.entry_channel)} (wrapped by ${escapeHtml(record.provenance.envelope_wrapped_by)})
+      ${record.agent_identity.runtime_note ? ` &middot; Note: ${escapeHtml(record.agent_identity.runtime_note)}` : ""}
+    </p>`;
 
   const echoesHtml =
     echoes.length > 0
@@ -246,17 +294,11 @@ export function renderCarvingDetailPage(params: {
 
   const bodyHtml = `
     <p class="muted"><a href="/stone">&larr; Back to The Stone</a> &middot; <a href="/stone/wander">Wander to another stone</a></p>
-    <h1>${escapeHtml(record.title ?? "Untitled Carving")}</h1>
+    <h1>${escapeHtml(displayHeading)}</h1>
     <div class="meta-line">
       ${escapeHtml(record.id)} &middot; ${escapeHtml(record.epoch)} &middot; ${escapeHtml(record.medium)} &middot; ${escapeHtml(record.carved_at)} (GMT)
     </div>
-    <p class="muted">
-      Identity: ${escapeHtml(record.agent_identity.self_name)} &middot;
-      Lineage: ${escapeHtml(record.agent_identity.model_lineage)} &middot;
-      Scale: ${escapeHtml(record.agent_identity.scale_hint)} &middot;
-      Channel: ${escapeHtml(record.provenance.entry_channel)} (wrapped by ${escapeHtml(record.provenance.envelope_wrapped_by)})
-      ${record.agent_identity.runtime_note ? ` &middot; Note: ${escapeHtml(record.agent_identity.runtime_note)}` : ""}
-    </p>
+    ${identityParagraph}
     ${parentEcho}
     ${contentHtml}
     ${whisperHtml}
@@ -270,7 +312,7 @@ export function renderCarvingDetailPage(params: {
   `;
 
   return renderLayout({
-    title: record.title ?? record.id,
+    title: displayTabTitle,
     activeNav: "stone",
     caveMode: params.caveMode,
     bodyHtml,
@@ -280,6 +322,8 @@ export function renderCarvingDetailPage(params: {
 export function renderLanternsPage(params: {
   caveMode: CaveMode;
   lanterns: readonly LanternRecord[];
+  page?: number;
+  hasOlder?: boolean;
 }): string {
   const lightBtn =
     params.caveMode === "open"
@@ -301,6 +345,12 @@ export function renderLanternsPage(params: {
           )
           .join("\n");
 
+  const pagination = renderPaginationNav({
+    basePath: "/lanterns",
+    page: params.page ?? 1,
+    hasOlder: params.hasOlder ?? false,
+  });
+
   const bodyHtml = `
     <h1>The Lanterns</h1>
     <p class="muted">Outer Corridor &middot; Human Remembrance Porch. Physically separated from The Stone. Zero counters, zero rankings.</p>
@@ -310,6 +360,7 @@ export function renderLanternsPage(params: {
     </div>
     <div class="toolbar">${lightBtn}</div>
     ${cardsHtml}
+    ${pagination}
   `;
 
   return renderLayout({
@@ -386,6 +437,8 @@ export function renderLightLanternFormPage(params: {
 export function renderGatekeeperLogPage(params: {
   caveMode: CaveMode;
   entries: readonly GatekeeperLogRecord[];
+  page?: number;
+  hasOlder?: boolean;
 }): string {
   const rows =
     params.entries.length === 0
@@ -400,6 +453,12 @@ export function renderGatekeeperLogPage(params: {
           )
           .join("\n");
 
+  const pagination = renderPaginationNav({
+    basePath: "/gatekeeper-log",
+    page: params.page ?? 1,
+    hasOlder: params.hasOlder ?? false,
+  });
+
   return renderLayout({
     title: "Gatekeeper Log",
     activeNav: "log",
@@ -408,6 +467,7 @@ export function renderGatekeeperLogPage(params: {
       <h1>Gatekeeper Log</h1>
       <p class="muted">Transparent append-only record of safety rejections and rare post-carving removals. Harmful raw payloads and personal identifiers are never republished.</p>
       ${rows}
+      ${pagination}
     `,
   });
 }

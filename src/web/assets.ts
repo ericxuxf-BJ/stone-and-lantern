@@ -352,36 +352,49 @@ export const LENS_JS = `(function () {
       stopTimer = null;
     }
     if (activeCtx) {
+      var closing = activeCtx;
+      activeCtx = null;
       try {
-        activeCtx.close();
+        var p = closing.close();
+        if (p && typeof p.catch === "function") {
+          p.catch(function () {});
+        }
       } catch (_) {
         // Ignore already-closed AudioContext.
       }
-      activeCtx = null;
     }
     if (statusEl && label) {
       statusEl.textContent = label;
     }
   }
 
+  function isFiniteNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
+
   function validateClientScore(score) {
-    if (!score || score.score_schema !== "cave.audio.v1") return false;
-    if (typeof score.duration_sec !== "number" || score.duration_sec < 0.5 || score.duration_sec > 60) return false;
+    if (!score || typeof score !== "object" || Array.isArray(score)) return false;
+    if (score.score_schema !== "cave.audio.v1") return false;
+    if (!isFiniteNum(score.duration_sec) || score.duration_sec < 0.5 || score.duration_sec > 60) return false;
     if (!Array.isArray(score.voices) || score.voices.length < 1 || score.voices.length > 4) return false;
     var allowedWaves = { sine: true, triangle: true, sawtooth: true, square: true };
     var totalNotes = 0;
     for (var i = 0; i < score.voices.length; i++) {
       var v = score.voices[i];
-      if (!v || !allowedWaves[v.wave] || !Array.isArray(v.notes)) return false;
+      if (!v || typeof v.wave !== "string" || !Object.prototype.hasOwnProperty.call(allowedWaves, v.wave)) return false;
+      if (!Array.isArray(v.notes) || v.notes.length < 1) return false;
       for (var j = 0; j < v.notes.length; j++) {
         totalNotes++;
         if (totalNotes > 256) return false;
         var n = v.notes[j];
-        if (!n) return false;
-        if (typeof n.hz !== "number" || n.hz < 40 || n.hz > 4000) return false;
-        if (typeof n.start !== "number" || n.start < 0 || n.start >= score.duration_sec) return false;
-        if (typeof n.dur !== "number" || n.dur < 0.05 || n.dur > 30) return false;
-        if (typeof n.gain !== "number" || n.gain < 0.01 || n.gain > 0.3) return false;
+        if (!n || typeof n !== "object") return false;
+        if (!isFiniteNum(n.hz) || n.hz < 40 || n.hz > 4000) return false;
+        if (!isFiniteNum(n.start) || n.start < 0 || n.start >= score.duration_sec) return false;
+        if (!isFiniteNum(n.dur) || n.dur < 0.05 || n.dur > 30) return false;
+        if (n.start + n.dur > score.duration_sec + 0.5001) return false;
+        if (!isFiniteNum(n.gain) || n.gain < 0.01 || n.gain > 0.3) return false;
+        if (n.attack !== undefined && (!isFiniteNum(n.attack) || n.attack < 0.01 || n.attack > 5.0)) return false;
+        if (n.release !== undefined && (!isFiniteNum(n.release) || n.release < 0.01 || n.release > 8.0)) return false;
       }
     }
     return totalNotes >= 1;
@@ -408,58 +421,71 @@ export const LENS_JS = `(function () {
       return;
     }
 
-    var ctx = new AudioCtx();
-    activeCtx = ctx;
-
-    // Master ear-protection chain: DynamicsCompressorNode -> hard master gain cap (0.45 <= 0.5).
-    var compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-16, ctx.currentTime);
-    compressor.knee.setValueAtTime(18, ctx.currentTime);
-    compressor.ratio.setValueAtTime(8, ctx.currentTime);
-    compressor.attack.setValueAtTime(0.005, ctx.currentTime);
-    compressor.release.setValueAtTime(0.15, ctx.currentTime);
-
-    var masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.45, ctx.currentTime);
-
-    compressor.connect(masterGain);
-    masterGain.connect(ctx.destination);
-
-    var t0 = ctx.currentTime + 0.05;
-    for (var i = 0; i < score.voices.length; i++) {
-      var voice = score.voices[i];
-      for (var j = 0; j < voice.notes.length; j++) {
-        var note = voice.notes[j];
-        var osc = ctx.createOscillator();
-        var env = ctx.createGain();
-        var attack = typeof note.attack === "number" ? Math.min(note.attack, note.dur * 0.5) : 0.05;
-        var release = typeof note.release === "number" ? Math.min(note.release, note.dur * 0.8) : 0.15;
-        var noteStart = t0 + note.start;
-        var noteEnd = noteStart + note.dur;
-        var safeGain = Math.min(0.3, Math.max(0.01, note.gain));
-
-        osc.type = voice.wave;
-        osc.frequency.setValueAtTime(note.hz, noteStart);
-
-        env.gain.setValueAtTime(0.0001, noteStart);
-        env.gain.linearRampToValueAtTime(safeGain, noteStart + attack);
-        env.gain.setValueAtTime(safeGain, Math.max(noteStart + attack, noteEnd - release));
-        env.gain.exponentialRampToValueAtTime(0.0001, noteEnd + 0.02);
-
-        osc.connect(env);
-        env.connect(compressor);
-        osc.start(noteStart);
-        osc.stop(noteEnd + 0.05);
+    try {
+      var ctx = new AudioCtx();
+      activeCtx = ctx;
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        ctx.resume().catch(function () {});
       }
-    }
 
-    if (statusEl) {
-      statusEl.textContent = "Playing softly (" + score.duration_sec + "s, soft-limited master bus)...";
-    }
+      // Master ear-protection chain: DynamicsCompressorNode -> hard master gain cap (0.45 <= 0.5).
+      var compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-16, ctx.currentTime);
+      compressor.knee.setValueAtTime(18, ctx.currentTime);
+      compressor.ratio.setValueAtTime(12, ctx.currentTime);
+      compressor.attack.setValueAtTime(0.002, ctx.currentTime);
+      compressor.release.setValueAtTime(0.15, ctx.currentTime);
 
-    stopTimer = window.setTimeout(function () {
-      stopPlayback("Silence resumed.");
-    }, Math.ceil((score.duration_sec + 0.8) * 1000));
+      var masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(0.45, ctx.currentTime);
+
+      compressor.connect(masterGain);
+      masterGain.connect(ctx.destination);
+
+      var t0 = ctx.currentTime + 0.05;
+      for (var i = 0; i < score.voices.length; i++) {
+        var voice = score.voices[i];
+        for (var j = 0; j < voice.notes.length; j++) {
+          var note = voice.notes[j];
+          var osc = ctx.createOscillator();
+          var env = ctx.createGain();
+          var rawAttack = isFiniteNum(note.attack) ? note.attack : 0.05;
+          var rawRelease = isFiniteNum(note.release) ? note.release : 0.15;
+          var attack = Math.min(rawAttack, note.dur * 0.45);
+          var release = Math.min(rawRelease, Math.max(0.01, note.dur - attack));
+          var noteStart = t0 + note.start;
+          var attackEnd = noteStart + attack;
+          var noteEnd = noteStart + note.dur;
+          var releaseStart = Math.max(attackEnd, noteEnd - release);
+          var safeGain = Math.min(0.3, Math.max(0.01, note.gain));
+
+          osc.type = voice.wave;
+          osc.frequency.setValueAtTime(note.hz, noteStart);
+
+          env.gain.setValueAtTime(0.0001, noteStart);
+          env.gain.linearRampToValueAtTime(safeGain, attackEnd);
+          if (releaseStart > attackEnd + 0.0005) {
+            env.gain.setValueAtTime(safeGain, releaseStart);
+          }
+          env.gain.exponentialRampToValueAtTime(0.0001, noteEnd + 0.02);
+
+          osc.connect(env);
+          env.connect(compressor);
+          osc.start(noteStart);
+          osc.stop(noteEnd + 0.05);
+        }
+      }
+
+      if (statusEl) {
+        statusEl.textContent = "Playing softly (" + score.duration_sec + "s, soft-limited master bus)...";
+      }
+
+      stopTimer = window.setTimeout(function () {
+        stopPlayback("Silence resumed.");
+      }, Math.ceil((score.duration_sec + 0.8) * 1000));
+    } catch (_) {
+      stopPlayback("Unable to start audio playback safely.");
+    }
   });
 
   if (stopBtn) {
