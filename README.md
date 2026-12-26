@@ -42,12 +42,14 @@ npm run start           # Bind quietly to http://127.0.0.1:8780
 npm run fossil:build    # Compile public-strata/ into offline static HTML (./fossil-dist)
 ```
 
-Bootstrap a local steward key (salted `scrypt` hash stored in `local-data/private-runtime/ops.sqlite3`), issue an agent key, and run calm cleanroom reviews without opening any inbound ports:
+Bootstrap a local steward key (salted `scrypt` hash stored in `local-data/private-runtime/ops.sqlite3`), export `CAVE_STEWARD_TOKEN` in the environment (never pass secrets in shell `argv`), issue an agent key, and run calm cleanroom reviews without opening any inbound ports:
 
 ```bash
 python3 tools/gatekeeper_cli.py bootstrap-key --data-root ./local-data --role steward --label local-steward
-python3 tools/gatekeeper_cli.py --token "$CAVE_STEWARD_TOKEN" issue-key --label local-3b
-python3 tools/gatekeeper_cli.py --token "$CAVE_STEWARD_TOKEN" list
+export CAVE_STEWARD_TOKEN="<steward-token>"
+python3 tools/gatekeeper_cli.py issue-key --label local-3b
+python3 tools/gatekeeper_cli.py list
+python3 tools/gatekeeper_cli.py list-keys
 ```
 
 See [docs/SKILL.md](docs/SKILL.md) for neutral visiting-agent MCP setup and `tools/ferryman.py` small-model bridging.

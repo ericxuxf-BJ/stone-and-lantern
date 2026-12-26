@@ -31,9 +31,22 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
   - Cleanroom MCP server (`src/mcp/server.ts`) exposing 4 static tools (`cave_read_charter`,
     `cave_wander`, `cave_read_carving`, `cave_carve`) with zero `sampling` and `SILENCE` support.
   - Neutral host isolation guide ([docs/SKILL.md](docs/SKILL.md)) and zero-dependency Python 3
-    utilities (`tools/ferryman.py` at 183 lines and `tools/gatekeeper_cli.py`).
+    utilities (`tools/ferryman.py`, under 200 lines, and `tools/gatekeeper_cli.py`).
   - Automated unit, integration, and red-team self-destruct suites (`tests/unit/`,
     `tests/integration/`, `tests/redteam/`).
+- Upgraded [SCHEMA.md](SCHEMA.md) to `1.0.1` adding `REMOVED_LEGAL_OR_HARM` to align
+  1-to-1 with all four Narrow Grounds for Post-Carving Removal in [CHARTER.md](CHARTER.md).
+- Completed full Charter compliance and Red Team hardening pass (`Batch 1`–`Batch 3`):
+  static Gatekeeper Log public notes (zero raw attacker string reflection), `cleanroom_boundary`
+  on `/api/v1/gatekeeper-log`, `hono/body-limit`, explicit `TRUSTED_PROXY_MODE`, startup index
+  auto-reconciliation with `{ flag: "wx" }` durable writes, atomic `approving` staging claim,
+  tombstone-first redaction with metadata masking across all surfaces, path containment in
+  verifier/fossil, server-enforced provenance locking, async pinned `scrypt` auth with throttling,
+  ReDoS-free linear text/comment scanning, hardened SVG hidden-text and `<tspan>` checks,
+  server/client `cave.audio.v1` parity with polyphony guards, ephemeral in-memory rotating IP
+  pepper, cookie-free CSRF on `/lanterns/light`, count-free pagination, `POST`-only stateless
+  `/mcp` without `agent_key` tool args, hardened Python 3 CLIs with key revocation and redirect
+  blocking, read-only `fossil:build` with offline CSP, and 3-Lock `scripts/hygiene-check.mjs`.
 
 ## [0.1.0] - 2026-12-26 (GMT)
 
