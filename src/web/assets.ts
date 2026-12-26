@@ -273,6 +273,96 @@ pre.raw-stone {
   overflow: hidden;
 }
 
+.lantern-alcove {
+  display: flex;
+  align-items: center;
+  gap: 1.15rem;
+  padding: 1.1rem 1.25rem;
+  margin: 1.35rem 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.lantern-alcove.is-lit {
+  background: var(--notice-bg);
+  border-color: var(--accent-soft);
+}
+
+.lantern-glyph {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.lantern-stone {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lantern-alcove.is-lit .lantern-stone {
+  stroke: var(--accent-soft);
+}
+
+.lantern-wick {
+  stroke: var(--border);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.lantern-halo {
+  fill: var(--accent);
+  fill-opacity: 0.22;
+  animation: lanternKindle 1.6s ease-out 1 both;
+}
+
+.lantern-flame {
+  fill: var(--accent);
+  animation: lanternKindle 1.6s ease-out 1 both;
+}
+
+@keyframes lanternKindle {
+  0% {
+    opacity: 0.15;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lantern-halo,
+  .lantern-flame {
+    animation: none;
+  }
+}
+
+.lantern-alcove-copy p {
+  margin: 0.25rem 0 0;
+}
+
+.receipt-card {
+  border-color: var(--accent-soft);
+}
+
+.receipt-meta {
+  margin-top: 1.1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.receipt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1.4rem;
+}
+
 .hidden {
   display: none;
 }

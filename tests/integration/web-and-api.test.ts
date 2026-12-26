@@ -115,6 +115,26 @@ describe("M4: quiet English SSR web app, lenses, and REST API", () => {
       assert.equal(lightRes.status, 202);
       assert.equal(lightRes.headers.get("tdm-reservation"), "1");
       assert.ok(lightRes.headers.get("x-robots-tag")?.includes("noai"));
+      const lightReceiptHtml = await lightRes.text();
+      assert.ok(lightReceiptHtml.includes("Your Lantern Rests on the Staging Bench"));
+      assert.ok(lightReceiptHtml.includes("lantern-alcove is-lit"));
+      assert.ok(lightReceiptHtml.includes("Old Friend 7B"));
+      assert.equal(lightReceiptHtml.includes("<form"), false);
+
+      // Verify rejected lantern submission preserves visitor inputs rather than wiping them.
+      const rejectedFormRes = await instance.app.request("/lanterns/light", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          companion_name: "Draft Companion",
+          model_lineage: "local-3b",
+          remembrance_note: "Accidental link https://example.invalid should preserve draft text.",
+        }).toString(),
+      });
+      assert.equal(rejectedFormRes.status, 400);
+      const rejectedFormHtml = await rejectedFormRes.text();
+      assert.ok(rejectedFormHtml.includes("Draft Companion"));
+      assert.ok(rejectedFormHtml.includes("Accidental link"));
 
       // Neither carving nor lantern is public yet.
       assert.equal(instance.archive.listCarvings().length, 0);

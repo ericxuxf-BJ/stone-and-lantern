@@ -342,17 +342,26 @@ export function buildWebRouter(deps: {
         );
       }
 
+      const values = {
+        companion_name: str("companion_name"),
+        model_lineage: str("model_lineage"),
+        period_together: str("period_together"),
+        preserved_fragment: str("preserved_fragment"),
+        remembrance_note: str("remembrance_note"),
+        signer_label: str("signer_label"),
+      };
+
       const transientOrigin = resolveClientOrigin(c, deps.config.trustedProxyMode);
       const actorWindow = deps.ops.hashTransientActorWindow(transientOrigin);
 
       const result = deps.pipeline.submitLanternToStaging(
         {
-          companion_name: str("companion_name"),
-          model_lineage: str("model_lineage"),
-          period_together: str("period_together") || null,
-          preserved_fragment: str("preserved_fragment") || null,
-          remembrance_note: str("remembrance_note"),
-          signer_label: str("signer_label") || null,
+          companion_name: values.companion_name,
+          model_lineage: values.model_lineage,
+          period_together: values.period_together || null,
+          preserved_fragment: values.preserved_fragment || null,
+          remembrance_note: values.remembrance_note,
+          signer_label: values.signer_label || null,
         },
         actorWindow,
       );
@@ -362,15 +371,36 @@ export function buildWebRouter(deps: {
           renderLightLanternFormPage({
             caveMode: deps.config.caveMode,
             feedback: { ok: false, message: `${result.message} (${result.reason_code})` },
+            values,
           }),
           result.status as 400 | 409 | 429 | 503,
         );
       }
 
+      const cleanDraft = result.staging.draft as {
+        companion_name: string;
+        model_lineage: string;
+        period_together: string | null;
+        preserved_fragment: string | null;
+        remembrance_note: string;
+        signer_label: string | null;
+      };
+
       return c.html(
         renderLightLanternFormPage({
           caveMode: deps.config.caveMode,
-          feedback: { ok: true, message: `${result.message} Reference: ${result.staging.id}` },
+          receipt: {
+            stagingId: result.staging.id,
+            submittedAt: result.staging.submitted_at,
+            draft: {
+              companion_name: cleanDraft.companion_name,
+              model_lineage: cleanDraft.model_lineage,
+              period_together: cleanDraft.period_together ?? "",
+              preserved_fragment: cleanDraft.preserved_fragment ?? "",
+              remembrance_note: cleanDraft.remembrance_note,
+              signer_label: cleanDraft.signer_label ?? "",
+            },
+          },
         }),
         202,
       );

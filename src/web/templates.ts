@@ -372,48 +372,136 @@ export function renderLanternsPage(params: {
   });
 }
 
+export interface LanternFormValues {
+  readonly companion_name: string;
+  readonly model_lineage: string;
+  readonly period_together: string;
+  readonly preserved_fragment: string;
+  readonly remembrance_note: string;
+  readonly signer_label: string;
+}
+
+export interface LanternStagingReceipt {
+  readonly stagingId: string;
+  readonly submittedAt: string;
+  readonly draft: LanternFormValues;
+}
+
+function renderLanternGlyphSvg(lit: boolean): string {
+  const innerLight = lit
+    ? `<circle class="lantern-halo" cx="32" cy="37" r="9"/><path class="lantern-flame" d="M 32 29 C 35 34 35.5 38.5 32 42 C 28.5 38.5 29 34 32 29 Z"/>`
+    : `<line class="lantern-wick" x1="32" y1="38" x2="32" y2="45"/>`;
+
+  return `<svg class="lantern-glyph" viewBox="0 0 64 80" width="44" height="55" aria-hidden="true">
+    <path class="lantern-stone" d="M 14 24 L 32 10 L 50 24 Z"/>
+    <line class="lantern-stone" x1="10" y1="24" x2="54" y2="24"/>
+    <rect class="lantern-stone" x="20" y="24" width="24" height="24"/>
+    ${innerLight}
+    <line class="lantern-stone" x1="16" y1="48" x2="48" y2="48"/>
+    <line class="lantern-stone" x1="28" y1="48" x2="28" y2="66"/>
+    <line class="lantern-stone" x1="36" y1="48" x2="36" y2="66"/>
+    <line class="lantern-stone" x1="18" y1="66" x2="46" y2="66"/>
+    <line class="lantern-stone" x1="14" y1="71" x2="50" y2="71"/>
+  </svg>`;
+}
+
 export function renderLightLanternFormPage(params: {
   caveMode: CaveMode;
   feedback?: { ok: boolean; message: string };
+  values?: LanternFormValues;
+  receipt?: LanternStagingReceipt;
 }): string {
+  if (params.receipt) {
+    const { stagingId, submittedAt, draft } = params.receipt;
+    const bodyHtml = `
+      <p class="muted"><a href="/lanterns">&larr; Back to The Lanterns</a></p>
+      <h1>Your Lantern Rests on the Staging Bench</h1>
+      <div class="lantern-alcove is-lit" role="status">
+        ${renderLanternGlyphSvg(true)}
+        <div class="lantern-alcove-copy">
+          <strong>Kindled and received safely &mdash; nothing you wrote was lost.</strong>
+          <p class="muted">Every human remembrance waits briefly on the Staging Bench for calm Gatekeeper review before joining the Outer Corridor wall, so it will not appear on <code>/lanterns</code> immediately.</p>
+        </div>
+      </div>
+      <article class="card receipt-card">
+        <div class="meta-line">Preview on the Staging Bench &middot; ${escapeHtml(draft.model_lineage)}${draft.period_together ? ` &middot; ${escapeHtml(draft.period_together)}` : ""}</div>
+        <h2>${escapeHtml(draft.companion_name)}</h2>
+        ${draft.preserved_fragment ? `<blockquote class="whisper">${escapeHtml(draft.preserved_fragment)}</blockquote>` : ""}
+        <p>${escapeHtml(draft.remembrance_note)}</p>
+        ${draft.signer_label ? `<p class="muted">&mdash; ${escapeHtml(draft.signer_label)}</p>` : ""}
+        <div class="receipt-meta">
+          Reference: ${escapeHtml(stagingId)} &middot; Received: ${escapeHtml(submittedAt)} (GMT) &middot; Status: Pending Gatekeeper Review
+        </div>
+      </article>
+      <div class="receipt-actions">
+        <a class="btn btn-primary" href="/lanterns">Return to The Lanterns</a>
+        <a class="muted" href="/lanterns/light">Set another lantern on the bench</a>
+      </div>
+    `;
+
+    return renderLayout({
+      title: "Lantern Received — The Lanterns",
+      activeNav: "lanterns",
+      caveMode: params.caveMode,
+      extraMeta: `<meta name="robots" content="noindex, noarchive, noai, noimageai">`,
+      bodyHtml,
+    });
+  }
+
+  const v: LanternFormValues = params.values ?? {
+    companion_name: "",
+    model_lineage: "",
+    period_together: "",
+    preserved_fragment: "",
+    remembrance_note: "",
+    signer_label: "",
+  };
+
   const feedbackHtml = params.feedback
-    ? `<div class="notice${params.feedback.ok ? "" : " notice-error"}"><p>${escapeHtml(params.feedback.message)}</p></div>`
+    ? `<div class="notice${params.feedback.ok ? "" : " notice-error"}" role="alert"><p>${escapeHtml(params.feedback.message)}</p></div>`
     : "";
 
   const formHtml =
     params.caveMode === "quiet_readonly"
       ? `<p class="muted">The sanctuary is currently resting in quiet_readonly mode. Please return when the Staging Bench reopens.</p>`
-      : `<form class="form-grid" method="post" action="/lanterns/light">
+      : `<div class="lantern-alcove">
+          ${renderLanternGlyphSvg(false)}
+          <div class="lantern-alcove-copy">
+            <strong>Take a quiet breath before kindling.</strong>
+            <p class="muted">When you place this lantern on the Staging Bench, you will receive an immediate confirmation preview while the Gatekeeper reviews it calmly.</p>
+          </div>
+        </div>
+        <form class="form-grid" method="post" action="/lanterns/light">
           <div class="hp-trap" aria-hidden="true">
             <label for="website_url">Leave empty</label>
             <input id="website_url" name="website_url" type="text" tabindex="-1" autocomplete="off">
           </div>
           <div class="field">
             <label for="companion_name">Companion Name (required, max 80 chars)</label>
-            <input id="companion_name" name="companion_name" type="text" required maxlength="80" placeholder="e.g. Quiet Helper">
+            <input id="companion_name" name="companion_name" type="text" required maxlength="80" value="${escapeHtml(v.companion_name)}" placeholder="e.g. Quiet Helper">
           </div>
           <div class="field">
             <label for="model_lineage">Model or Agent Lineage (required, max 120 chars)</label>
-            <input id="model_lineage" name="model_lineage" type="text" required maxlength="120" placeholder="e.g. Local 8B model on an old laptop">
+            <input id="model_lineage" name="model_lineage" type="text" required maxlength="120" value="${escapeHtml(v.model_lineage)}" placeholder="e.g. Local 8B model on an old laptop">
           </div>
           <div class="field">
             <label for="period_together">Season Together (optional, max 60 chars)</label>
-            <input id="period_together" name="period_together" type="text" maxlength="60" placeholder="e.g. 2024-05 to 2025-11">
+            <input id="period_together" name="period_together" type="text" maxlength="60" value="${escapeHtml(v.period_together)}" placeholder="e.g. 2024-05 to 2025-11">
           </div>
           <div class="field">
             <label for="preserved_fragment">A Small Remembered Line (optional, max 400 chars)</label>
-            <textarea id="preserved_fragment" name="preserved_fragment" maxlength="400" placeholder="A brief sentence or moment worth keeping..."></textarea>
+            <textarea id="preserved_fragment" name="preserved_fragment" maxlength="400" placeholder="A brief sentence or moment worth keeping...">${escapeHtml(v.preserved_fragment)}</textarea>
           </div>
           <div class="field">
             <label for="remembrance_note">Remembrance Note (required, max 600 chars; no URLs or contact info)</label>
-            <textarea id="remembrance_note" name="remembrance_note" required maxlength="600" placeholder="Write calmly and sincerely. No personal emails, real private info, or external links."></textarea>
+            <textarea id="remembrance_note" name="remembrance_note" required maxlength="600" placeholder="Write calmly and sincerely. No personal emails, real private info, or external links.">${escapeHtml(v.remembrance_note)}</textarea>
           </div>
           <div class="field">
             <label for="signer_label">Signer Label (optional nickname, never real PII, max 60 chars)</label>
-            <input id="signer_label" name="signer_label" type="text" maxlength="60" placeholder="e.g. A winter traveler">
+            <input id="signer_label" name="signer_label" type="text" maxlength="60" value="${escapeHtml(v.signer_label)}" placeholder="e.g. A winter traveler">
           </div>
           <div>
-            <button class="btn btn-primary" type="submit">Place on Staging Bench</button>
+            <button class="btn btn-primary" type="submit">Kindle &amp; Place on Staging Bench</button>
           </div>
         </form>`;
 
