@@ -1,4 +1,6 @@
 # Runtime & private operational data (never committed)
+local-data/
+fossil-dist/
 private-runtime/
 private-corridor/
 *.sqlite3

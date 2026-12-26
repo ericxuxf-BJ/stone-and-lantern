@@ -22,6 +22,8 @@ const IGNORED_DIRS = new Set([
   "node_modules",
   "dist",
   "build",
+  "local-data",
+  "fossil-dist",
   "private-runtime",
   "private-corridor",
   "public-strata",

@@ -1,0 +1,33 @@
+{
+  "name": "stone-and-lantern",
+  "version": "0.2.0-dev",
+  "description": "Stone & Lantern: A Quiet Digital Cave — non-commercial, cleanroom dual-hall digital sanctuary",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node --no-warnings=ExperimentalWarning dist/src/server.js",
+    "dev": "tsx watch src/server.ts",
+    "test": "npm run build && node --no-warnings=ExperimentalWarning --test dist/tests/unit/*.test.js dist/tests/integration/*.test.js dist/tests/redteam/*.test.js",
+    "test:unit": "npm run build && node --no-warnings=ExperimentalWarning --test dist/tests/unit/*.test.js",
+    "test:integration": "npm run build && node --no-warnings=ExperimentalWarning --test dist/tests/integration/*.test.js",
+    "test:redteam": "npm run build && node --no-warnings=ExperimentalWarning --test dist/tests/redteam/*.test.js",
+    "fossil:build": "npm run build && node --no-warnings=ExperimentalWarning dist/src/fossil/cli.js",
+    "hygiene": "node scripts/hygiene-check.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.7",
+    "@modelcontextprotocol/sdk": "^1.11.4",
+    "hono": "^4.7.4",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
