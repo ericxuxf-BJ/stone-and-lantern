@@ -197,7 +197,7 @@ export interface GatekeeperLogRecord {
   readonly public_note: string;
 }
 
-export type StagingStatus = "pending" | "approved" | "rejected";
+export type StagingStatus = "pending" | "approving" | "approved" | "rejected";
 
 export interface StagingItem {
   readonly id: string;

@@ -214,7 +214,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
         };
       }
 
-      const verified = deps.ops.verifyKey(rawToken, "agent");
+      const verified = await deps.ops.verifyKeyAsync(rawToken, "agent");
       if (!verified) {
         return {
           isError: true,
@@ -271,6 +271,8 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
           rateWindowHours: verified.rate_window_hours,
           rateMaxSubmissions: verified.rate_max_submissions,
           defaultChannel: "autonomous_mcp",
+          allowedChannels: ["autonomous_mcp"],
+          allowedWrappers: ["agent"],
         },
       );
 

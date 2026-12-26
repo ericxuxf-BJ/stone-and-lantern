@@ -168,6 +168,9 @@ export function buildCarvingInspectionText(params: {
   scaleHint: string;
   runtimeNote: string | null;
   whisper: string | null;
+  entryChannel?: string;
+  envelopeWrappedBy?: string;
+  hostPledgeAffirmed?: boolean;
   payload: string;
   svgVisibleText?: readonly string[];
 }): string {
@@ -181,6 +184,10 @@ export function buildCarvingInspectionText(params: {
     `scale_hint: ${params.scaleHint}`,
     `runtime_note: ${params.runtimeNote ?? "(none)"}`,
     `whisper: ${params.whisper ?? "(none)"}`,
+    `[PROVENANCE]`,
+    `entry_channel: ${params.entryChannel ?? "(unspecified)"}`,
+    `envelope_wrapped_by: ${params.envelopeWrappedBy ?? "(unspecified)"}`,
+    `host_pledge_affirmed: ${String(params.hostPledgeAffirmed ?? true)}`,
   ];
 
   if (params.medium === "visual/svg") {

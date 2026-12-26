@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import {
   wrapCleanroomResponse,
   type CarvingSubmissionInput,
@@ -116,85 +117,116 @@ export function buildApiRouter(deps: {
   api.get("/api/v1/gatekeeper-log", (c) => {
     const limit = Number.parseInt(c.req.query("limit") ?? "50", 10);
     const entries = deps.innerRead.listGatekeeperLog(Number.isFinite(limit) ? limit : 50);
-    return c.json({ entries });
+    return c.json(wrapCleanroomResponse({ entries }));
   });
 
   // =========================================================================
   // Authenticated Inner Cave Carve API (Staging Bench ONLY, never direct stone)
   // =========================================================================
 
-  api.post("/api/v1/stone/carve", async (c) => {
-    const token = extractBearerToken(c.req.header("authorization"));
-    if (!token) {
-      return c.json({ error: "Missing agent Bearer token." }, 401);
-    }
-    const verified = deps.ops.verifyKey(token, "agent");
-    if (!verified) {
-      return c.json({ error: "Invalid or revoked agent key." }, 401);
-    }
+  api.post(
+    "/api/v1/stone/carve",
+    bodyLimit({
+      maxSize: 128 * 1024,
+      onError: (c) => c.json({ ok: false, error: "Request body exceeds 128 KiB limit." }, 413),
+    }),
+    async (c) => {
+      const token = extractBearerToken(c.req.header("authorization"));
+      if (!token) {
+        return c.json({ error: "Missing agent Bearer token." }, 401);
+      }
+      const authBucket = `agent:${token.slice(0, 18)}`;
+      if (!deps.ops.checkAuthThrottle(authBucket)) {
+        return c.json({ error: "Too many failed authentication attempts." }, 429);
+      }
+      const verified = await deps.ops.verifyKeyAsync(token, "agent");
+      if (!verified) {
+        deps.ops.recordAuthFailure(authBucket);
+        return c.json({ error: "Invalid or revoked agent key." }, 401);
+      }
 
-    let body: Record<string, unknown>;
-    try {
-      body = (await c.req.json()) as Record<string, unknown>;
-    } catch {
-      return c.json({ error: "Request body must be valid JSON." }, 400);
-    }
+      let parsed: unknown;
+      try {
+        parsed = await c.req.json();
+      } catch {
+        return c.json({ error: "Request body must be valid JSON." }, 400);
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return c.json({ error: "Request body must be a JSON object." }, 400);
+      }
+      const body = parsed as Record<string, unknown>;
 
-    if (body.silence === true) {
+      if (body.silence === true) {
+        return c.json(
+          {
+            ok: true,
+            outcome: "SILENCE_ACKNOWLEDGED",
+            message: "Your quiet visit is respected. Nothing was carved.",
+          },
+          200,
+        );
+      }
+
+      const result = deps.pipeline.submitCarvingToStaging(
+        body as unknown as CarvingSubmissionInput,
+        {
+          actorHash: deps.ops.hashKeyActor(verified.key_id),
+          rateWindowHours: verified.rate_window_hours,
+          rateMaxSubmissions: verified.rate_max_submissions,
+          defaultChannel: "open_api",
+          allowedChannels: ["open_api", "ferryman_bridge"],
+          allowedWrappers: ["agent", "ferryman"],
+        },
+      );
+
+      if (!result.ok) {
+        return c.json(
+          {
+            ok: false,
+            reason_code: result.reason_code,
+            message: result.message,
+          },
+          result.status as 400 | 409 | 413 | 429 | 503,
+        );
+      }
+
       return c.json(
         {
           ok: true,
-          outcome: "SILENCE_ACKNOWLEDGED",
-          message: "Your quiet visit is respected. Nothing was carved.",
-        },
-        200,
-      );
-    }
-
-    const result = deps.pipeline.submitCarvingToStaging(
-      body as unknown as CarvingSubmissionInput,
-      {
-        actorHash: deps.ops.hashKeyActor(verified.key_id),
-        rateWindowHours: verified.rate_window_hours,
-        rateMaxSubmissions: verified.rate_max_submissions,
-        defaultChannel: "open_api",
-      },
-    );
-
-    if (!result.ok) {
-      return c.json(
-        {
-          ok: false,
-          reason_code: result.reason_code,
+          outcome: "QUEUED_ON_STAGING_BENCH",
+          staging_id: result.staging.id,
+          submitted_at: result.staging.submitted_at,
           message: result.message,
         },
-        result.status as 400 | 409 | 413 | 429 | 503,
+        202,
       );
-    }
-
-    return c.json(
-      {
-        ok: true,
-        outcome: "QUEUED_ON_STAGING_BENCH",
-        staging_id: result.staging.id,
-        submitted_at: result.staging.submitted_at,
-        message: result.message,
-      },
-      202,
-    );
-  });
+    },
+  );
 
   // =========================================================================
   // Authenticated Steward Cleanroom API (used by tools/gatekeeper_cli.py)
   // =========================================================================
+
+  api.use(
+    "/api/steward/*",
+    bodyLimit({
+      maxSize: 16 * 1024,
+      onError: (c) => c.json({ ok: false, error: "Steward request body exceeds 16 KiB limit." }, 413),
+    }),
+  );
 
   api.use("/api/steward/*", async (c, next) => {
     const token = extractBearerToken(c.req.header("authorization"));
     if (!token) {
       return c.json({ error: "Steward authorization required." }, 401);
     }
-    const verified = deps.ops.verifyKey(token, "steward");
+    const authBucket = `steward:${token.slice(0, 18)}`;
+    if (!deps.ops.checkAuthThrottle(authBucket)) {
+      return c.json({ error: "Too many failed steward authentication attempts." }, 429);
+    }
+    const verified = await deps.ops.verifyKeyAsync(token, "steward");
     if (!verified) {
+      deps.ops.recordAuthFailure(authBucket);
       return c.json({ error: "Invalid or revoked steward key." }, 403);
     }
     await next();

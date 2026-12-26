@@ -26,6 +26,7 @@ function normalizeRow<T extends Record<string, unknown>>(row: unknown): T {
 export class SqliteDb {
   private readonly db: DatabaseSync;
   private closed = false;
+  private txDepth = 0;
 
   public readonly filePath: string;
 
@@ -90,18 +91,42 @@ export class SqliteDb {
 
   public transaction<T>(fn: () => T): T {
     this.ensureOpen();
-    this.db.exec("BEGIN IMMEDIATE;");
+    if (this.txDepth === 0) {
+      this.db.exec("BEGIN IMMEDIATE;");
+      this.txDepth = 1;
+      try {
+        const result = fn();
+        this.db.exec("COMMIT;");
+        return result;
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK;");
+        } catch {
+          // Ignore rollback failure when transaction is already aborted.
+        }
+        throw err;
+      } finally {
+        this.txDepth = 0;
+      }
+    }
+
+    const spName = `sp_${this.txDepth}`;
+    this.txDepth += 1;
+    this.db.exec(`SAVEPOINT ${spName};`);
     try {
       const result = fn();
-      this.db.exec("COMMIT;");
+      this.db.exec(`RELEASE SAVEPOINT ${spName};`);
       return result;
     } catch (err) {
       try {
-        this.db.exec("ROLLBACK;");
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${spName};`);
+        this.db.exec(`RELEASE SAVEPOINT ${spName};`);
       } catch {
-        // Ignore rollback failure when transaction is already aborted.
+        // Ignore savepoint rollback failure.
       }
       throw err;
+    } finally {
+      this.txDepth -= 1;
     }
   }
 

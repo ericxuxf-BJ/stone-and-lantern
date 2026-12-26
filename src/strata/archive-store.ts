@@ -110,6 +110,8 @@ interface GatekeeperRow extends Record<string, unknown> {
   public_note: string;
 }
 
+const YEAR_MONTH_REGEX = /^\d{4}-\d{2}$/;
+
 function assertPathWithin(baseDir: string, candidatePath: string): string {
   const resolvedBase = path.resolve(baseDir);
   const resolvedCandidate = path.resolve(candidatePath);
@@ -118,6 +120,41 @@ function assertPathWithin(baseDir: string, candidatePath: string): string {
     throw new Error(`Path traversal rejected: ${candidatePath}`);
   }
   return resolvedCandidate;
+}
+
+function writeFileExclusiveDurable(filePath: string, data: Uint8Array | string): void {
+  const fd = fs.openSync(filePath, "wx");
+  try {
+    if (typeof data === "string") {
+      fs.writeFileSync(fd, data, "utf8");
+    } else {
+      fs.writeFileSync(fd, data);
+    }
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function appendLineDurable(filePath: string, line: string): void {
+  const fd = fs.openSync(filePath, "a");
+  try {
+    fs.writeFileSync(fd, line, "utf8");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function isExpectedPayloadFile(medium: unknown, payloadFile: unknown): boolean {
+  if (typeof medium !== "string" || typeof payloadFile !== "string") {
+    return false;
+  }
+  const spec = (MEDIUM_SPECS as Record<string, { extension: string }>)[medium];
+  if (!spec) {
+    return false;
+  }
+  return payloadFile === `payload${spec.extension}`;
 }
 
 function rowToSummary(row: CarvingRow): CarvingSummary {
@@ -190,6 +227,54 @@ export class ArchiveStore {
     this.ensureStrataLayout();
     this.indexDb = new SqliteDb(this.paths.indexDbPath);
     this.initIndexSchema();
+    this.reconcileIndexOnStartup();
+  }
+
+  private countDiskJsonlRecords(filePath: string): number {
+    if (!fs.existsSync(filePath)) return 0;
+    const raw = fs.readFileSync(filePath, "utf8");
+    let count = 0;
+    for (const line of raw.split("\n")) {
+      if (line.trim().length > 0) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Ensures a deleted, empty, or crash-lagging `index.sqlite3` is automatically
+   * reconciled from plain-text disk strata before any ID allocation or hash chaining occurs.
+   */
+  private reconcileIndexOnStartup(): void {
+    let diskCarvings = 0;
+    for (const epoch of listSubdirsSorted(this.paths.innerCaveDir)) {
+      if (!isValidEpoch(epoch)) continue;
+      const epochDir = path.join(this.paths.innerCaveDir, epoch);
+      for (const yearMonth of listSubdirsSorted(epochDir)) {
+        if (!YEAR_MONTH_REGEX.test(yearMonth)) continue;
+        diskCarvings += this.countDiskJsonlRecords(path.join(epochDir, yearMonth, "manifest.jsonl"));
+      }
+    }
+
+    let diskLanterns = 0;
+    for (const yearMonth of listSubdirsSorted(this.paths.privateCorridorDir)) {
+      if (!YEAR_MONTH_REGEX.test(yearMonth)) continue;
+      diskLanterns += this.countDiskJsonlRecords(
+        path.join(this.paths.privateCorridorDir, yearMonth, "lanterns.jsonl"),
+      );
+    }
+
+    let diskLogs = 0;
+    for (const fileName of listJsonlFilesSorted(this.paths.gatekeeperLogDir)) {
+      diskLogs += this.countDiskJsonlRecords(path.join(this.paths.gatekeeperLogDir, fileName));
+    }
+
+    const dbCarvings = Number(this.indexDb.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM carvings;")?.cnt ?? 0);
+    const dbLanterns = Number(this.indexDb.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM lanterns;")?.cnt ?? 0);
+    const dbLogs = Number(this.indexDb.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM gatekeeper_log;")?.cnt ?? 0);
+
+    if (diskCarvings !== dbCarvings || diskLanterns !== dbLanterns || diskLogs !== dbLogs) {
+      this.rebuildIndexFromStrata();
+    }
   }
 
   private ensureStrataLayout(): void {
@@ -377,16 +462,18 @@ export class ArchiveStore {
       this.paths.innerCaveDir,
       path.join(this.paths.innerCaveDir, draft.epoch, yearMonth),
     );
-    const carvingDir = assertPathWithin(monthDir, path.join(monthDir, "carvings", id));
-    fs.mkdirSync(carvingDir, { recursive: true });
+    const carvingsRoot = assertPathWithin(monthDir, path.join(monthDir, "carvings"));
+    fs.mkdirSync(carvingsRoot, { recursive: true });
+    const carvingDir = assertPathWithin(carvingsRoot, path.join(carvingsRoot, id));
+    fs.mkdirSync(carvingDir);
 
     const payloadPath = assertPathWithin(carvingDir, path.join(carvingDir, payloadFile));
     const metaPath = assertPathWithin(carvingDir, path.join(carvingDir, "meta.json"));
     const manifestPath = assertPathWithin(monthDir, path.join(monthDir, "manifest.jsonl"));
 
-    fs.writeFileSync(payloadPath, payloadBytes);
-    fs.writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
-    fs.appendFileSync(manifestPath, `${canonicalJsonStringify(record)}\n`, "utf8");
+    writeFileExclusiveDurable(payloadPath, payloadBytes);
+    writeFileExclusiveDurable(metaPath, `${JSON.stringify(record, null, 2)}\n`);
+    appendLineDurable(manifestPath, `${canonicalJsonStringify(record)}\n`);
 
     this.indexCarvingRow(record, yearMonth, null, null);
     return record;
@@ -458,7 +545,7 @@ export class ArchiveStore {
     fs.mkdirSync(monthDir, { recursive: true });
 
     const lanternsPath = assertPathWithin(monthDir, path.join(monthDir, "lanterns.jsonl"));
-    fs.appendFileSync(lanternsPath, `${canonicalJsonStringify(record)}\n`, "utf8");
+    appendLineDurable(lanternsPath, `${canonicalJsonStringify(record)}\n`);
 
     this.indexLanternRow(record, yearMonth);
     return record;
@@ -507,7 +594,7 @@ export class ArchiveStore {
       path.join(this.paths.gatekeeperLogDir, `${yearMonth}.jsonl`),
     );
     fs.mkdirSync(this.paths.gatekeeperLogDir, { recursive: true });
-    fs.appendFileSync(logFile, `${canonicalJsonStringify(record)}\n`, "utf8");
+    appendLineDurable(logFile, `${canonicalJsonStringify(record)}\n`);
 
     this.indexGatekeeperRow(record);
     return record;
@@ -549,10 +636,8 @@ export class ArchiveStore {
       this.paths.innerCaveDir,
       path.join(this.paths.innerCaveDir, row.epoch, row.year_month, "carvings", row.id, row.payload_file),
     );
-    if (fs.existsSync(payloadPath)) {
-      fs.rmSync(payloadPath, { force: true });
-    }
 
+    // Tombstone-first order guarantees a crash never leaves an unlogged missing payload.
     const logEntry = this.appendGatekeeperLog(
       {
         hall: "inner_cave",
@@ -570,6 +655,10 @@ export class ArchiveStore {
       logEntry.public_note,
       carvingId,
     );
+
+    if (fs.existsSync(payloadPath)) {
+      fs.rmSync(payloadPath, { force: true });
+    }
 
     return logEntry;
   }
@@ -762,11 +851,21 @@ export class ArchiveStore {
       }
 
       for (const epoch of listSubdirsSorted(this.paths.innerCaveDir)) {
-        const epochDir = path.join(this.paths.innerCaveDir, epoch);
+        if (!isValidEpoch(epoch)) {
+          throw new Error(`Invalid epoch directory in public-strata: ${epoch}`);
+        }
+        const epochDir = assertPathWithin(this.paths.innerCaveDir, path.join(this.paths.innerCaveDir, epoch));
         for (const yearMonth of listSubdirsSorted(epochDir)) {
-          const manifestPath = path.join(epochDir, yearMonth, "manifest.jsonl");
+          if (!YEAR_MONTH_REGEX.test(yearMonth)) {
+            throw new Error(`Invalid year-month directory in ${epoch}: ${yearMonth}`);
+          }
+          const monthDir = assertPathWithin(epochDir, path.join(epochDir, yearMonth));
+          const manifestPath = assertPathWithin(monthDir, path.join(monthDir, "manifest.jsonl"));
           const records = readJsonLines<CarvingRecord>(manifestPath);
           for (const record of records) {
+            if (!isValidCarvingId(record.id) || !isExpectedPayloadFile(record.medium, record.payload_file)) {
+              throw new Error(`Unsafe carving record id or payload_file in ${epoch}/${yearMonth}: ${record.id}`);
+            }
             const tombstone = tombstones.get(record.id);
             this.indexCarvingRow(
               record,
@@ -780,7 +879,14 @@ export class ArchiveStore {
       }
 
       for (const yearMonth of listSubdirsSorted(this.paths.privateCorridorDir)) {
-        const lanternsPath = path.join(this.paths.privateCorridorDir, yearMonth, "lanterns.jsonl");
+        if (!YEAR_MONTH_REGEX.test(yearMonth)) {
+          continue;
+        }
+        const monthDir = assertPathWithin(
+          this.paths.privateCorridorDir,
+          path.join(this.paths.privateCorridorDir, yearMonth),
+        );
+        const lanternsPath = assertPathWithin(monthDir, path.join(monthDir, "lanterns.jsonl"));
         const records = readJsonLines<LanternRecord>(lanternsPath);
         for (const record of records) {
           this.indexLanternRow(record, yearMonth);
@@ -819,13 +925,21 @@ export class ArchiveStore {
     let redactedCarvings = 0;
 
     for (const epoch of listSubdirsSorted(this.paths.innerCaveDir)) {
+      if (!isValidEpoch(epoch)) {
+        errors.push(`Invalid epoch directory name: ${epoch}`);
+        continue;
+      }
       epochsVerified += 1;
       let expectedPrevHash = GENESIS_PREV_HASH;
-      const epochDir = path.join(this.paths.innerCaveDir, epoch);
+      const epochDir = assertPathWithin(this.paths.innerCaveDir, path.join(this.paths.innerCaveDir, epoch));
 
       for (const yearMonth of listSubdirsSorted(epochDir)) {
-        const monthDir = path.join(epochDir, yearMonth);
-        const manifestPath = path.join(monthDir, "manifest.jsonl");
+        if (!YEAR_MONTH_REGEX.test(yearMonth)) {
+          errors.push(`Invalid year-month directory name in ${epoch}: ${yearMonth}`);
+          continue;
+        }
+        const monthDir = assertPathWithin(epochDir, path.join(epochDir, yearMonth));
+        const manifestPath = assertPathWithin(monthDir, path.join(monthDir, "manifest.jsonl"));
         let records: CarvingRecord[];
         try {
           records = readJsonLines<CarvingRecord>(manifestPath);
@@ -834,11 +948,28 @@ export class ArchiveStore {
           continue;
         }
 
+        const carvingsRoot = assertPathWithin(monthDir, path.join(monthDir, "carvings"));
         for (const record of records) {
           carvingsVerified += 1;
-          const carvingDir = path.join(monthDir, "carvings", record.id);
-          const metaPath = path.join(carvingDir, "meta.json");
-          const payloadPath = path.join(carvingDir, record.payload_file);
+          if (!isValidCarvingId(record.id)) {
+            errors.push(`Invalid or unsafe carving id in ${epoch}/${yearMonth}: ${record.id}`);
+            continue;
+          }
+          if (!isExpectedPayloadFile(record.medium, record.payload_file)) {
+            errors.push(`Invalid or unsafe payload_file for ${record.id}: ${record.payload_file}`);
+            continue;
+          }
+          let carvingDir: string;
+          let metaPath: string;
+          let payloadPath: string;
+          try {
+            carvingDir = assertPathWithin(carvingsRoot, path.join(carvingsRoot, record.id));
+            metaPath = assertPathWithin(carvingDir, path.join(carvingDir, "meta.json"));
+            payloadPath = assertPathWithin(carvingDir, path.join(carvingDir, record.payload_file));
+          } catch (err) {
+            errors.push((err as Error).message);
+            continue;
+          }
           const isRedacted = tombstones.has(record.id);
 
           if (!fs.existsSync(metaPath)) {

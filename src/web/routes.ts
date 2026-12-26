@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Hono } from "hono";
+import { getConnInfo } from "@hono/node-server/conninfo";
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { CleanroomPipeline } from "../cleanroom/pipeline.js";
-import type { CaveConfig } from "../config/index.js";
+import type { CaveConfig, TrustedProxyMode } from "../config/index.js";
 import type { InnerCaveReadPort, OuterCorridorReadPort } from "../strata/archive-store.js";
 import { utcNowIso } from "../strata/hash-chain.js";
 import type { OpsStore } from "../strata/ops-store.js";
@@ -23,6 +25,32 @@ const HTML_CSP =
 
 const SVG_CLEANROOM_CSP =
   "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'none'; object-src 'none'; frame-ancestors 'self'";
+
+function resolveClientOrigin(c: Context, mode: TrustedProxyMode): string {
+  if (mode === "cloudflare") {
+    const cfIp = c.req.header("cf-connecting-ip")?.trim();
+    if (cfIp) return cfIp;
+  } else if (mode === "reverse_proxy_rightmost") {
+    const xff = c.req.header("x-forwarded-for");
+    if (xff) {
+      const parts = xff
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const rightmost = parts[parts.length - 1];
+      if (rightmost) return rightmost;
+    }
+  }
+  try {
+    const info = getConnInfo(c);
+    if (info.remote.address) {
+      return info.remote.address;
+    }
+  } catch {
+    // In-process `app.request()` unit tests have no socket; fall through safely.
+  }
+  return "loopback-visitor";
+}
 
 export function buildWebRouter(deps: {
   config: CaveConfig;
@@ -168,64 +196,115 @@ export function buildWebRouter(deps: {
     return c.html(renderLightLanternFormPage({ caveMode: deps.config.caveMode }));
   });
 
-  web.post("/lanterns/light", async (c) => {
-    applyHtmlHeaders(c);
-    applyLanternProtectionHeaders(c);
-
-    const body = await c.req.parseBody();
-    const str = (key: string): string => {
-      const val = body[key];
-      return typeof val === "string" ? val : "";
-    };
-
-    // Quiet honeypot trap for automated form bots (zero CAPTCHA, zero cookies).
-    if (str("website_url").trim() !== "") {
-      return c.html(
-        renderLightLanternFormPage({
-          caveMode: deps.config.caveMode,
-          feedback: { ok: false, message: "Submission rejected by gatekeeper." },
-        }),
-        400,
-      );
-    }
-
-    const dayKey = utcNowIso().slice(0, 10);
-    const transientOrigin =
-      c.req.header("cf-connecting-ip") ??
-      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ??
-      "loopback-visitor";
-    const actorHash = deps.ops.hashTransientActor(transientOrigin, dayKey);
-
-    const result = deps.pipeline.submitLanternToStaging(
-      {
-        companion_name: str("companion_name"),
-        model_lineage: str("model_lineage"),
-        period_together: str("period_together") || null,
-        preserved_fragment: str("preserved_fragment") || null,
-        remembrance_note: str("remembrance_note"),
-        signer_label: str("signer_label") || null,
+  web.post(
+    "/lanterns/light",
+    bodyLimit({
+      maxSize: 16 * 1024,
+      onError: (c) => {
+        applyHtmlHeaders(c);
+        applyLanternProtectionHeaders(c);
+        return c.html(
+          renderLightLanternFormPage({
+            caveMode: deps.config.caveMode,
+            feedback: { ok: false, message: "Submission exceeds maximum form size (16 KiB)." },
+          }),
+          413,
+        );
       },
-      actorHash,
-    );
+    }),
+    async (c) => {
+      applyHtmlHeaders(c);
+      applyLanternProtectionHeaders(c);
 
-    if (!result.ok) {
+      if (deps.config.caveMode === "quiet_readonly") {
+        return c.html(
+          renderLightLanternFormPage({
+            caveMode: deps.config.caveMode,
+            feedback: {
+              ok: false,
+              message:
+                "The sanctuary is resting in quiet_readonly mode. Existing lanterns remain lit for reading, and new notes are paused. (CAVE_QUIET_READONLY)",
+            },
+          }),
+          503,
+        );
+      }
+
+      const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+      if (!contentType.startsWith("application/x-www-form-urlencoded")) {
+        return c.html(
+          renderLightLanternFormPage({
+            caveMode: deps.config.caveMode,
+            feedback: { ok: false, message: "Unsupported form encoding. Please submit using the standard form." },
+          }),
+          415,
+        );
+      }
+
+      let body: Record<string, string | File | (string | File)[]>;
+      try {
+        body = await c.req.parseBody();
+      } catch {
+        return c.html(
+          renderLightLanternFormPage({
+            caveMode: deps.config.caveMode,
+            feedback: { ok: false, message: "Malformed form body." },
+          }),
+          400,
+        );
+      }
+
+      const str = (key: string): string => {
+        const val = body[key];
+        return typeof val === "string" ? val : "";
+      };
+
+      // Quiet honeypot trap for automated form bots (zero CAPTCHA, zero cookies).
+      if (str("website_url").trim() !== "") {
+        return c.html(
+          renderLightLanternFormPage({
+            caveMode: deps.config.caveMode,
+            feedback: { ok: false, message: "Submission rejected by gatekeeper." },
+          }),
+          400,
+        );
+      }
+
+      const dayKey = utcNowIso().slice(0, 10);
+      const transientOrigin = resolveClientOrigin(c, deps.config.trustedProxyMode);
+      const actorHash = deps.ops.hashTransientActor(transientOrigin, dayKey);
+
+      const result = deps.pipeline.submitLanternToStaging(
+        {
+          companion_name: str("companion_name"),
+          model_lineage: str("model_lineage"),
+          period_together: str("period_together") || null,
+          preserved_fragment: str("preserved_fragment") || null,
+          remembrance_note: str("remembrance_note"),
+          signer_label: str("signer_label") || null,
+        },
+        actorHash,
+      );
+
+      if (!result.ok) {
+        return c.html(
+          renderLightLanternFormPage({
+            caveMode: deps.config.caveMode,
+            feedback: { ok: false, message: `${result.message} (${result.reason_code})` },
+          }),
+          result.status as 400 | 409 | 429 | 503,
+        );
+      }
+
       return c.html(
         renderLightLanternFormPage({
           caveMode: deps.config.caveMode,
-          feedback: { ok: false, message: `${result.message} (${result.reason_code})` },
+          feedback: { ok: true, message: `${result.message} Reference: ${result.staging.id}` },
         }),
-        result.status as 400 | 409 | 429 | 503,
+        202,
       );
-    }
-
-    return c.html(
-      renderLightLanternFormPage({
-        caveMode: deps.config.caveMode,
-        feedback: { ok: true, message: `${result.message} Reference: ${result.staging.id}` },
-      }),
-      202,
-    );
-  });
+    },
+  );
 
   web.get("/gatekeeper-log", (c) => {
     applyHtmlHeaders(c);

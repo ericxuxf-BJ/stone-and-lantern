@@ -29,16 +29,40 @@ export interface RateLimitResult {
 }
 
 const SCRYPT_KEYLEN = 32;
+const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 } as const;
+const MAX_TOKEN_LENGTH = 128;
+const MAX_INMEMORY_BUCKETS = 2048;
 
 export function hashSecretScrypt(secret: string, saltHex?: string): { saltHex: string; hashHex: string } {
-  const salt = saltHex ?? crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(secret, salt, SCRYPT_KEYLEN).toString("hex");
+  const salt = (saltHex ?? crypto.randomBytes(16).toString("hex")).toLowerCase();
+  const derived = crypto.scryptSync(secret, salt, SCRYPT_KEYLEN, SCRYPT_OPTIONS).toString("hex");
   return { saltHex: salt, hashHex: derived };
 }
 
 export function verifySecretScrypt(secret: string, saltHex: string, expectedHashHex: string): boolean {
-  const derived = crypto.scryptSync(secret, saltHex, SCRYPT_KEYLEN);
-  const expected = Buffer.from(expectedHashHex, "hex");
+  const derived = crypto.scryptSync(secret, saltHex.toLowerCase(), SCRYPT_KEYLEN, SCRYPT_OPTIONS);
+  const expected = Buffer.from(expectedHashHex.toLowerCase(), "hex");
+  if (derived.length !== expected.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+export async function verifySecretScryptAsync(
+  secret: string,
+  saltHex: string,
+  expectedHashHex: string,
+): Promise<boolean> {
+  const derived = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(secret, saltHex.toLowerCase(), SCRYPT_KEYLEN, SCRYPT_OPTIONS, (err, key) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(key);
+    });
+  });
+  const expected = Buffer.from(expectedHashHex.toLowerCase(), "hex");
   if (derived.length !== expected.length) {
     return false;
   }
@@ -55,7 +79,7 @@ export function parseEnvScryptHash(encoded: string): { saltHex: string; hashHex:
   if (!saltHex || !hashHex || !/^[a-f0-9]{16,64}$/i.test(saltHex) || !/^[a-f0-9]{64}$/i.test(hashHex)) {
     return null;
   }
-  return { saltHex, hashHex };
+  return { saltHex: saltHex.toLowerCase(), hashHex: hashHex.toLowerCase() };
 }
 
 function parseToken(rawToken: string): { prefix: "agt" | "stw"; keyId: string; secret: string } | null {
@@ -81,10 +105,21 @@ export class OpsStore {
   private readonly db: SqliteDb;
   private readonly envStewardHash: { saltHex: string; hashHex: string } | null;
   private readonly actorPepper: string;
+  private readonly authFailureBuckets = new Map<string, { count: number; resetAtMs: number }>();
+  private readonly rejectionLogBuckets = new Map<string, number>();
 
   constructor(dbPath: string, envStewardKeyHash: string | null = null) {
     this.db = new SqliteDb(dbPath);
-    this.envStewardHash = envStewardKeyHash ? parseEnvScryptHash(envStewardKeyHash) : null;
+    if (envStewardKeyHash) {
+      const parsed = parseEnvScryptHash(envStewardKeyHash);
+      if (!parsed) {
+        this.db.close();
+        throw new Error("Invalid envStewardKeyHash format passed to OpsStore.");
+      }
+      this.envStewardHash = parsed;
+    } else {
+      this.envStewardHash = null;
+    }
     this.initSchema();
     this.actorPepper = this.loadOrCreateActorPepper();
   }
@@ -207,13 +242,109 @@ export class OpsStore {
     return result.changes > 0;
   }
 
-  public verifyKey(rawToken: string, expectedRole: AccessKeyRole): VerifiedAccessKey | null {
+  public checkAuthThrottle(bucketKey: string, nowMs: number = Date.now()): boolean {
+    const entry = this.authFailureBuckets.get(bucketKey);
+    if (!entry) return true;
+    if (nowMs >= entry.resetAtMs) {
+      this.authFailureBuckets.delete(bucketKey);
+      return true;
+    }
+    return entry.count < 10;
+  }
+
+  public recordAuthFailure(bucketKey: string, nowMs: number = Date.now()): void {
+    if (this.authFailureBuckets.size >= MAX_INMEMORY_BUCKETS) {
+      const firstKey = this.authFailureBuckets.keys().next().value;
+      if (firstKey !== undefined) this.authFailureBuckets.delete(firstKey);
+    }
+    const existing = this.authFailureBuckets.get(bucketKey);
+    if (!existing || nowMs >= existing.resetAtMs) {
+      this.authFailureBuckets.set(bucketKey, { count: 1, resetAtMs: nowMs + 60_000 });
+    } else {
+      existing.count += 1;
+    }
+  }
+
+  /**
+   * Coalesces repeated identical rejections from the same actor so abusive floods or
+   * repeated 429 retries cannot bloat `public-strata/gatekeeper-log/` or evict real entries.
+   */
+  public shouldLogGatekeeperRejection(
+    actorHash: string,
+    reasonCode: string,
+    now: Date = new Date(),
+  ): boolean {
+    const cooldownMs =
+      reasonCode === "REJECTED_RATE_OR_DUPLICATE" ? 30 * 60_000 : 10 * 60_000;
+    const key = `${actorHash}:${reasonCode}`;
+    const nowMs = now.getTime();
+    const lastMs = this.rejectionLogBuckets.get(key);
+    if (lastMs !== undefined && nowMs - lastMs < cooldownMs) {
+      return false;
+    }
+    if (this.rejectionLogBuckets.size >= MAX_INMEMORY_BUCKETS) {
+      const firstKey = this.rejectionLogBuckets.keys().next().value;
+      if (firstKey !== undefined) this.rejectionLogBuckets.delete(firstKey);
+    }
+    this.rejectionLogBuckets.set(key, nowMs);
+    return true;
+  }
+
+  public async verifyKeyAsync(
+    rawToken: string,
+    expectedRole: AccessKeyRole,
+  ): Promise<VerifiedAccessKey | null> {
     if (!rawToken || typeof rawToken !== "string") {
       return null;
     }
+    const trimmed = rawToken.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_TOKEN_LENGTH) {
+      return null;
+    }
 
-    if (expectedRole === "steward" && this.envStewardHash) {
-      if (verifySecretScrypt(rawToken.trim(), this.envStewardHash.saltHex, this.envStewardHash.hashHex)) {
+    const parsed = parseToken(trimmed);
+    if (parsed) {
+      const roleFromPrefix: AccessKeyRole = parsed.prefix === "stw" ? "steward" : "agent";
+      if (roleFromPrefix !== expectedRole) {
+        return null;
+      }
+
+      const row = this.db.get<{
+        key_id: string;
+        role: AccessKeyRole;
+        label: string;
+        salt_hex: string;
+        hash_hex: string;
+        revoked_at: string | null;
+        rate_window_hours: number | null;
+        rate_max_submissions: number | null;
+      }>("SELECT * FROM access_keys WHERE key_id = ?;", parsed.keyId);
+
+      if (row && row.revoked_at === null && row.role === expectedRole) {
+        const ok = await verifySecretScryptAsync(parsed.secret, row.salt_hex, row.hash_hex);
+        if (ok) {
+          return {
+            key_id: row.key_id,
+            role: row.role,
+            label: row.label,
+            rate_window_hours: row.rate_window_hours,
+            rate_max_submissions: row.rate_max_submissions,
+          };
+        }
+        return null;
+      }
+      if (row) {
+        return null;
+      }
+    }
+
+    if (expectedRole === "steward" && this.envStewardHash && trimmed.length >= 16) {
+      const ok = await verifySecretScryptAsync(
+        trimmed,
+        this.envStewardHash.saltHex,
+        this.envStewardHash.hashHex,
+      );
+      if (ok) {
         return {
           key_id: "env_steward",
           role: "steward",
@@ -224,41 +355,66 @@ export class OpsStore {
       }
     }
 
-    const parsed = parseToken(rawToken);
-    if (!parsed) {
+    return null;
+  }
+
+  public verifyKey(rawToken: string, expectedRole: AccessKeyRole): VerifiedAccessKey | null {
+    if (!rawToken || typeof rawToken !== "string") {
       return null;
     }
-    const roleFromPrefix: AccessKeyRole = parsed.prefix === "stw" ? "steward" : "agent";
-    if (roleFromPrefix !== expectedRole) {
-      return null;
-    }
-
-    const row = this.db.get<{
-      key_id: string;
-      role: AccessKeyRole;
-      label: string;
-      salt_hex: string;
-      hash_hex: string;
-      revoked_at: string | null;
-      rate_window_hours: number | null;
-      rate_max_submissions: number | null;
-    }>("SELECT * FROM access_keys WHERE key_id = ?;", parsed.keyId);
-
-    if (!row || row.revoked_at !== null || row.role !== expectedRole) {
+    const trimmed = rawToken.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_TOKEN_LENGTH) {
       return null;
     }
 
-    if (!verifySecretScrypt(parsed.secret, row.salt_hex, row.hash_hex)) {
-      return null;
+    const parsed = parseToken(trimmed);
+    if (parsed) {
+      const roleFromPrefix: AccessKeyRole = parsed.prefix === "stw" ? "steward" : "agent";
+      if (roleFromPrefix !== expectedRole) {
+        return null;
+      }
+
+      const row = this.db.get<{
+        key_id: string;
+        role: AccessKeyRole;
+        label: string;
+        salt_hex: string;
+        hash_hex: string;
+        revoked_at: string | null;
+        rate_window_hours: number | null;
+        rate_max_submissions: number | null;
+      }>("SELECT * FROM access_keys WHERE key_id = ?;", parsed.keyId);
+
+      if (row && row.revoked_at === null && row.role === expectedRole) {
+        if (verifySecretScrypt(parsed.secret, row.salt_hex, row.hash_hex)) {
+          return {
+            key_id: row.key_id,
+            role: row.role,
+            label: row.label,
+            rate_window_hours: row.rate_window_hours,
+            rate_max_submissions: row.rate_max_submissions,
+          };
+        }
+        return null;
+      }
+      if (row) {
+        return null;
+      }
     }
 
-    return {
-      key_id: row.key_id,
-      role: row.role,
-      label: row.label,
-      rate_window_hours: row.rate_window_hours,
-      rate_max_submissions: row.rate_max_submissions,
-    };
+    if (expectedRole === "steward" && this.envStewardHash && trimmed.length >= 16) {
+      if (verifySecretScrypt(trimmed, this.envStewardHash.saltHex, this.envStewardHash.hashHex)) {
+        return {
+          key_id: "env_steward",
+          role: "steward",
+          label: "env-configured steward",
+          rate_window_hours: null,
+          rate_max_submissions: null,
+        };
+      }
+    }
+
+    return null;
   }
 
   public listKeyMetadata(): Array<{

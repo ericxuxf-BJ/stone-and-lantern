@@ -1,7 +1,35 @@
 import fs from "node:fs";
 import path from "node:path";
 import { utcNowIso } from "../strata/hash-chain.js";
-import type { CarvingRecord, GatekeeperLogRecord } from "../strata/types.js";
+import {
+  MEDIUM_SPECS,
+  isValidCarvingId,
+  isValidEpoch,
+  type CarvingRecord,
+  type GatekeeperLogRecord,
+} from "../strata/types.js";
+
+const YEAR_MONTH_REGEX = /^\d{4}-\d{2}$/;
+
+function assertPathWithin(baseDir: string, candidatePath: string): string {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const relative = path.relative(resolvedBase, resolvedCandidate);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(`Fossil path traversal rejected: ${candidatePath}`);
+  }
+  return resolvedCandidate;
+}
+
+function assertExpectedPayloadFile(medium: unknown, payloadFile: unknown, carvingId: string): void {
+  const spec =
+    typeof medium === "string"
+      ? (MEDIUM_SPECS as Record<string, { extension: string }>)[medium]
+      : undefined;
+  if (!spec || payloadFile !== `payload${spec.extension}`) {
+    throw new Error(`Unsafe payload_file "${String(payloadFile)}" for carving ${carvingId}`);
+  }
+}
 
 export interface FossilBuildResult {
   readonly outputDir: string;
@@ -185,15 +213,27 @@ export function buildStaticFossil(
   const carvings: LoadedCarving[] = [];
 
   for (const epoch of listDirs(innerCaveDir)) {
-    const epochDir = path.join(innerCaveDir, epoch);
+    if (!isValidEpoch(epoch)) {
+      throw new Error(`Unsafe epoch directory in public-strata: ${epoch}`);
+    }
+    const epochDir = assertPathWithin(innerCaveDir, path.join(innerCaveDir, epoch));
     for (const yearMonth of listDirs(epochDir)) {
-      const monthDir = path.join(epochDir, yearMonth);
-      const manifestPath = path.join(monthDir, "manifest.jsonl");
+      if (!YEAR_MONTH_REGEX.test(yearMonth)) {
+        throw new Error(`Unsafe year-month directory in ${epoch}: ${yearMonth}`);
+      }
+      const monthDir = assertPathWithin(epochDir, path.join(epochDir, yearMonth));
+      const carvingsRoot = assertPathWithin(monthDir, path.join(monthDir, "carvings"));
+      const manifestPath = assertPathWithin(monthDir, path.join(monthDir, "manifest.jsonl"));
       for (const record of readJsonl<CarvingRecord>(manifestPath)) {
+        if (!isValidCarvingId(record.id)) {
+          throw new Error(`Unsafe carving id in manifest: ${record.id}`);
+        }
+        assertExpectedPayloadFile(record.medium, record.payload_file, record.id);
         const tombstone = tombstones.get(record.id) ?? null;
         let payload: string | null = null;
         if (!tombstone) {
-          const payloadPath = path.join(monthDir, "carvings", record.id, record.payload_file);
+          const carvingDir = assertPathWithin(carvingsRoot, path.join(carvingsRoot, record.id));
+          const payloadPath = assertPathWithin(carvingDir, path.join(carvingDir, record.payload_file));
           if (fs.existsSync(payloadPath)) {
             payload = fs.readFileSync(payloadPath, "utf8");
           }
@@ -219,7 +259,8 @@ export function buildStaticFossil(
     } else if (payload !== null) {
       let visualBlock = "";
       if (record.medium === "visual/svg") {
-        fs.writeFileSync(path.join(svgAssetDir, `${record.id}.svg`), payload, "utf8");
+        const outSvg = assertPathWithin(svgAssetDir, path.join(svgAssetDir, `${record.id}.svg`));
+        fs.writeFileSync(outSvg, payload, "utf8");
         visualBlock = `<div class="svg-frame"><img src="../assets/stone/${escapeHtml(record.id)}.svg" alt="${escapeHtml(record.title ?? record.id)}"></div>`;
       }
       bodyBlock = `${visualBlock}<h2>Raw Stone</h2><pre>${escapeHtml(payload)}</pre>`;
@@ -261,7 +302,8 @@ export function buildStaticFossil(
       generatedAt,
     );
 
-    fs.writeFileSync(path.join(stoneOutDir, `${record.id}.html`), html, "utf8");
+    const outHtml = assertPathWithin(stoneOutDir, path.join(stoneOutDir, `${record.id}.html`));
+    fs.writeFileSync(outHtml, html, "utf8");
   }
 
   const activeCarvings = carvings.filter((c) => !c.tombstone).reverse();

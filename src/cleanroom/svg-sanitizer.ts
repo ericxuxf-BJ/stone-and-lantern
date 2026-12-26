@@ -504,10 +504,15 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
     return { ok: false, error: "Empty SVG document: root <svg> element is required." };
   }
 
-  // Pass 2: verify no hidden / invisible <text> or <tspan> vectors and extract all visible text.
+  // Pass 2: verify no hidden / invisible <text> or <tspan> vectors and extract logical
+  // visible text in document order per <text> element (preventing <tspan> fragmentation bypass).
   const visibleText: string[] = [];
 
-  function inspectTextVisibility(node: SvgElementNode, inherited: EffectiveStyle): string | null {
+  function inspectTextVisibility(
+    node: SvgElementNode,
+    inherited: EffectiveStyle,
+    activeTextBuffer: string[] | null,
+  ): string | null {
     const rawOpacity = parseOpacityValue(node.attrs.get("opacity"));
     if (rawOpacity !== null && Number.isNaN(rawOpacity)) {
       return `Invalid opacity attribute on <${node.tag}>.`;
@@ -529,49 +534,58 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
       stroke: node.attrs.get("stroke") ?? inherited.stroke,
     };
 
-    if (node.tag === "text" || node.tag === "tspan") {
-      const ownText = node.children
-        .filter((c): c is string => typeof c === "string")
-        .join("")
-        .trim();
+    const isTextRoot = node.tag === "text" && activeTextBuffer === null;
+    const textBuffer = isTextRoot ? [] : activeTextBuffer;
 
-      if (ownText.length > 0) {
-        if (current.opacity < 0.05) {
-          return `Hidden SVG text rejected: effective opacity (${current.opacity.toFixed(3)}) < 0.05.`;
+    for (const child of node.children) {
+      if (typeof child === "string") {
+        if ((node.tag === "text" || node.tag === "tspan") && child.trim().length > 0) {
+          if (current.opacity < 0.05) {
+            return `Hidden SVG text rejected: effective opacity (${current.opacity.toFixed(3)}) < 0.05.`;
+          }
+          if (current.fillOpacity < 0.05) {
+            return `Hidden SVG text rejected: fill-opacity (${current.fillOpacity.toFixed(3)}) < 0.05.`;
+          }
+          if (current.fontSize < 4) {
+            return `Hidden SVG text rejected: font-size (${current.fontSize}) < 4.`;
+          }
+          const fillInvisible =
+            current.fill.trim().toLowerCase() === "none" || colorHasHiddenAlpha(current.fill);
+          const strokeInvisible =
+            current.stroke.trim().toLowerCase() === "none" || colorHasHiddenAlpha(current.stroke);
+          if (fillInvisible && strokeInvisible) {
+            return "Hidden SVG text rejected: text has transparent/none fill and stroke.";
+          }
         }
-        if (current.fillOpacity < 0.05) {
-          return `Hidden SVG text rejected: fill-opacity (${current.fillOpacity.toFixed(3)}) < 0.05.`;
+        if (textBuffer !== null) {
+          textBuffer.push(child);
         }
-        if (current.fontSize < 4) {
-          return `Hidden SVG text rejected: font-size (${current.fontSize}) < 4.`;
-        }
-        const fillInvisible =
-          current.fill.trim().toLowerCase() === "none" || colorHasHiddenAlpha(current.fill);
-        const strokeInvisible =
-          current.stroke.trim().toLowerCase() === "none" || colorHasHiddenAlpha(current.stroke);
-        if (fillInvisible && strokeInvisible) {
-          return "Hidden SVG text rejected: text has transparent/none fill and stroke.";
-        }
-        visibleText.push(ownText);
+      } else {
+        const err = inspectTextVisibility(child, current, textBuffer);
+        if (err) return err;
       }
     }
 
-    for (const child of node.children) {
-      if (typeof child !== "string") {
-        const err = inspectTextVisibility(child, current);
-        if (err) return err;
+    if (isTextRoot && textBuffer !== null) {
+      const combined = textBuffer.join("").trim();
+      if (combined.length > 0) {
+        visibleText.push(combined);
       }
     }
     return null;
   }
 
-  const visibilityError = inspectTextVisibility(root, {
-    opacity: 1,
-    fillOpacity: 1,
-    fontSize: 16,
-    fill: "#000000",
-    stroke: "none",
-  });
+  const visibilityError = inspectTextVisibility(
+    root,
+    {
+      opacity: 1,
+      fillOpacity: 1,
+      fontSize: 16,
+      fill: "#000000",
+      stroke: "none",
+    },
+    null,
+  );
   if (visibilityError) {
     return { ok: false, error: visibilityError };
   }

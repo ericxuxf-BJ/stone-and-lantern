@@ -68,7 +68,7 @@ export class StagingStore {
       CREATE TABLE IF NOT EXISTS staging_queue (
         id TEXT PRIMARY KEY,
         hall TEXT NOT NULL CHECK(hall IN ('inner_cave', 'outer_corridor')),
-        status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected')),
+        status TEXT NOT NULL CHECK(status IN ('pending', 'approving', 'approved', 'rejected')),
         submitted_at TEXT NOT NULL,
         payload_sha256 TEXT NOT NULL,
         actor_hash TEXT NOT NULL,
@@ -152,11 +152,39 @@ export class StagingStore {
     return rows.map(hydrateRow);
   }
 
+  public claimForApproval(id: string): boolean {
+    const res = this.db.run(
+      `UPDATE staging_queue
+       SET status = 'approving'
+       WHERE id = ? AND status = 'pending';`,
+      id,
+    );
+    return res.changes === 1;
+  }
+
+  public releaseApprovalClaim(id: string): boolean {
+    const res = this.db.run(
+      `UPDATE staging_queue
+       SET status = 'pending'
+       WHERE id = ? AND status = 'approving';`,
+      id,
+    );
+    return res.changes === 1;
+  }
+
+  public deletePending(id: string): boolean {
+    const res = this.db.run(
+      `DELETE FROM staging_queue WHERE id = ? AND status = 'pending';`,
+      id,
+    );
+    return res.changes === 1;
+  }
+
   public markApproved(id: string, publishedId: string, now: Date = new Date()): boolean {
     const res = this.db.run(
       `UPDATE staging_queue
        SET status = 'approved', reviewed_at = ?, published_id = ?, decision_reason = 'APPROVED'
-       WHERE id = ? AND status = 'pending';`,
+       WHERE id = ? AND status IN ('pending', 'approving');`,
       utcNowIso(now),
       publishedId,
       id,

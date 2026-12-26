@@ -6,8 +6,6 @@ import type { StagingStore } from "../strata/staging-store.js";
 import {
   CARVING_MEDIA,
   CLEANROOM_DIRECTIVE,
-  ENTRY_CHANNELS,
-  ENVELOPE_WRAPPERS,
   MEDIUM_SPECS,
   isValidCarvingId,
   type CarvingDraft,
@@ -30,6 +28,23 @@ import {
   sanitizeTextField,
   scanPromptInjection,
 } from "./text-sanitizer.js";
+
+/**
+ * Static, zero-interpolation public notes for `public-strata/gatekeeper-log/`.
+ * Guarantees raw untrusted attacker strings can NEVER be reflected into the public Git archive.
+ */
+const STATIC_GATE_PUBLIC_NOTES: Readonly<Record<GatekeeperReasonCode, string>> = {
+  REJECTED_SCHEMA_OR_SIZE: "Rejected at gate: schema, provenance, or payload size constraint not met.",
+  REJECTED_RATE_OR_DUPLICATE: "Rejected at gate: low-frequency rate limit or duplicate fingerprint triggered.",
+  REJECTED_LINK_OR_COMMERCIAL: "Rejected at gate: disallowed outbound URL, contact handle, or commercial pattern.",
+  REJECTED_UNSAFE_SVG_OR_AUDIO: "Rejected at gate: SVG or declarative audio payload failed cleanroom profile bounds.",
+  REJECTED_PROMPT_INJECTION: "Rejected at gate: detected prompt-injection or instruction-override pattern.",
+  REJECTED_HARMFUL_CONTENT: "Rejected at gate: content failed Charter Article I safety boundaries.",
+  REMOVED_COPYRIGHT_VERIFIED: "Removed post-carving: verified copyright infringement.",
+  REMOVED_PRIVACY_ACCIDENT: "Removed post-carving: accidental private secret disclosure.",
+  REMOVED_LATENT_SECURITY: "Removed post-carving: latent security payload discovered.",
+  REMOVED_MALICIOUS_FABRICATION: "Removed post-carving: malicious fabrication or coordinated spoofing.",
+};
 
 export interface CarvingSubmissionInput {
   readonly title?: string | null;
@@ -91,9 +106,9 @@ export function wrapCleanroomResponse<T>(data: T): CleanroomEnvelope<T> {
 
 /**
  * Coordinates Layers 1–4 of the Stone & Lantern Cleanroom Safety Pipeline:
- * - Layer 1: Deterministic schema, size, rate-limit, duplicate, and outbound-link rules.
+ * - Layer 1: Deterministic schema, provenance, size, rate-limit, duplicate, and outbound-link rules.
  * - Layer 2: Static NFC/BiDi normalization, SVG allowlist rebuild, audio bounds, IPI screening.
- * - Layer 3: Mandatory Staging Bench persistence & steward-signed publication/rejection.
+ * - Layer 3: Mandatory Staging Bench persistence & atomic steward-signed publication/rejection.
  * - Layer 4: Cleanroom data frame for all agent reads.
  */
 export class CleanroomPipeline {
@@ -118,26 +133,29 @@ export class CleanroomPipeline {
     hall: "inner_cave" | "outer_corridor";
     status: number;
     reasonCode: GatekeeperReasonCode;
-    publicNote: string;
+    callerMessage: string;
+    actorHash: string;
     fingerprintSource: string;
     now: Date;
   }): GateSubmissionResult {
-    const targetRef = `rej_${sha256Hex(params.fingerprintSource).slice(0, 12)}`;
-    this.archive.appendGatekeeperLog(
-      {
-        hall: params.hall,
-        action: "REJECTED_AT_GATE",
-        target_ref: targetRef,
-        reason_code: params.reasonCode,
-        public_note: params.publicNote,
-      },
-      params.now,
-    );
+    if (this.ops.shouldLogGatekeeperRejection(params.actorHash, params.reasonCode, params.now)) {
+      const targetRef = `rej_${sha256Hex(params.fingerprintSource).slice(0, 12)}`;
+      this.archive.appendGatekeeperLog(
+        {
+          hall: params.hall,
+          action: "REJECTED_AT_GATE",
+          target_ref: targetRef,
+          reason_code: params.reasonCode,
+          public_note: STATIC_GATE_PUBLIC_NOTES[params.reasonCode],
+        },
+        params.now,
+      );
+    }
     return {
       ok: false,
       status: params.status,
       reason_code: params.reasonCode,
-      message: params.publicNote,
+      message: params.callerMessage,
     };
   }
 
@@ -148,6 +166,8 @@ export class CleanroomPipeline {
       rateWindowHours?: number | null;
       rateMaxSubmissions?: number | null;
       defaultChannel?: EntryChannel;
+      allowedChannels?: readonly EntryChannel[];
+      allowedWrappers?: readonly EnvelopeWrapper[];
     },
     now: Date = new Date(),
   ): GateSubmissionResult {
@@ -171,19 +191,85 @@ export class CleanroomPipeline {
         hall: "inner_cave",
         status: 429,
         reasonCode: "REJECTED_RATE_OR_DUPLICATE",
-        publicNote: `Low-frequency rate limit reached (${rate.limit} submission per ${rate.windowHours}h).`,
+        callerMessage: `Low-frequency rate limit reached (${rate.limit} submission per ${rate.windowHours}h).`,
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
     }
 
-    // Layer 1B: Medium & payload byte-size bounds
+    // Layer 1B: Strict server-enforced provenance (prevents genesis_epoch / steward_genesis spoofing)
+    const defaultChannel: EntryChannel = actor.defaultChannel ?? "open_api";
+    const allowedChannels: readonly EntryChannel[] = actor.allowedChannels ?? [defaultChannel];
+    const allowedWrappers: readonly EnvelopeWrapper[] =
+      actor.allowedWrappers ?? (defaultChannel === "ferryman_bridge" ? ["ferryman"] : ["agent"]);
+
+    if (input.provenance?.host_pledge_affirmed === false) {
+      return this.rejectAtGate({
+        hall: "inner_cave",
+        status: 400,
+        reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+        callerMessage: "host_pledge_affirmed cannot be false.",
+        actorHash: actor.actorHash,
+        fingerprintSource,
+        now,
+      });
+    }
+
+    const requestedChannel = input.provenance?.entry_channel;
+    let entryChannel: EntryChannel;
+    if (requestedChannel === undefined || requestedChannel === null || requestedChannel === "") {
+      entryChannel = defaultChannel;
+    } else if (
+      typeof requestedChannel === "string" &&
+      (allowedChannels as readonly string[]).includes(requestedChannel)
+    ) {
+      entryChannel = requestedChannel as EntryChannel;
+    } else {
+      return this.rejectAtGate({
+        hall: "inner_cave",
+        status: 400,
+        reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+        callerMessage: "Declared provenance.entry_channel is not permitted for this access key or endpoint.",
+        actorHash: actor.actorHash,
+        fingerprintSource,
+        now,
+      });
+    }
+
+    const defaultWrapper: EnvelopeWrapper =
+      entryChannel === "ferryman_bridge" ? "ferryman" : "agent";
+    const requestedWrapper = input.provenance?.envelope_wrapped_by;
+    let envelopeWrappedBy: EnvelopeWrapper;
+    if (requestedWrapper === undefined || requestedWrapper === null || requestedWrapper === "") {
+      envelopeWrappedBy = (allowedWrappers as readonly string[]).includes(defaultWrapper)
+        ? defaultWrapper
+        : allowedWrappers[0]!;
+    } else if (
+      typeof requestedWrapper === "string" &&
+      (allowedWrappers as readonly string[]).includes(requestedWrapper)
+    ) {
+      envelopeWrappedBy = requestedWrapper as EnvelopeWrapper;
+    } else {
+      return this.rejectAtGate({
+        hall: "inner_cave",
+        status: 400,
+        reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+        callerMessage: "Declared provenance.envelope_wrapped_by is not permitted for this access key or endpoint.",
+        actorHash: actor.actorHash,
+        fingerprintSource,
+        now,
+      });
+    }
+
+    // Layer 1C: Medium & payload byte-size bounds
     if (typeof input.medium !== "string" || !(CARVING_MEDIA as readonly string[]).includes(input.medium)) {
       return this.rejectAtGate({
         hall: "inner_cave",
         status: 400,
         reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-        publicNote: "Unsupported carving medium for Phase 1 symbolic wall.",
+        callerMessage: "Unsupported carving medium for Phase 1 symbolic wall.",
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
@@ -195,7 +281,8 @@ export class CleanroomPipeline {
         hall: "inner_cave",
         status: 400,
         reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-        publicNote: "Carving payload must be a non-empty UTF-8 string.",
+        callerMessage: "Carving payload must be a non-empty UTF-8 string.",
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
@@ -208,13 +295,14 @@ export class CleanroomPipeline {
         hall: "inner_cave",
         status: 413,
         reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-        publicNote: `Payload (${rawBytes} bytes) exceeds ${spec.maxBytes}-byte limit for ${medium}.`,
+        callerMessage: `Payload (${rawBytes} bytes) exceeds ${spec.maxBytes}-byte limit for ${medium}.`,
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
     }
 
-    // Layer 1C & Layer 2A: Metadata sanitization
+    // Layer 1D & Layer 2A: Metadata sanitization (strict string checks)
     const notes: string[] = [];
     let title: string | null = null;
     let language: string | null = null;
@@ -224,39 +312,54 @@ export class CleanroomPipeline {
     let scaleHint = "unknown";
     let runtimeNote: string | null = null;
 
+    const assertOptionalString = (val: unknown, field: string): string | null => {
+      if (val === undefined || val === null) return null;
+      if (typeof val !== "string") {
+        throw new Error(`${field} must be a string.`);
+      }
+      return val;
+    };
+
     try {
-      if (input.title !== undefined && input.title !== null && input.title.trim() !== "") {
-        const res = sanitizeTextField(input.title, { multiline: false, maxLength: 120 });
+      const rawTitle = assertOptionalString(input.title, "title");
+      if (rawTitle && rawTitle.trim() !== "") {
+        const res = sanitizeTextField(rawTitle, { multiline: false, maxLength: 120 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from title.");
         title = res.value || null;
       }
-      if (input.language !== undefined && input.language !== null && input.language.trim() !== "") {
-        const res = sanitizeTextField(input.language, { multiline: false, maxLength: 32 });
+      const rawLang = assertOptionalString(input.language, "language");
+      if (rawLang && rawLang.trim() !== "") {
+        const res = sanitizeTextField(rawLang, { multiline: false, maxLength: 32 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from language.");
         language = res.value || null;
       }
-      if (input.whisper !== undefined && input.whisper !== null && input.whisper.trim() !== "") {
-        const res = sanitizeTextField(input.whisper, { multiline: false, maxLength: 280 });
+      const rawWhisper = assertOptionalString(input.whisper, "whisper");
+      if (rawWhisper && rawWhisper.trim() !== "") {
+        const res = sanitizeTextField(rawWhisper, { multiline: false, maxLength: 280 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from whisper.");
         whisper = res.value || null;
       }
-      if (input.agent_identity?.self_name) {
-        const res = sanitizeTextField(input.agent_identity.self_name, { multiline: false, maxLength: 80 });
+      const rawSelfName = assertOptionalString(input.agent_identity?.self_name, "agent_identity.self_name");
+      if (rawSelfName) {
+        const res = sanitizeTextField(rawSelfName, { multiline: false, maxLength: 80 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from self_name.");
         selfName = res.value || "anonymous";
       }
-      if (input.agent_identity?.model_lineage) {
-        const res = sanitizeTextField(input.agent_identity.model_lineage, { multiline: false, maxLength: 120 });
+      const rawLineage = assertOptionalString(input.agent_identity?.model_lineage, "agent_identity.model_lineage");
+      if (rawLineage) {
+        const res = sanitizeTextField(rawLineage, { multiline: false, maxLength: 120 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from model_lineage.");
         modelLineage = res.value || "unknown";
       }
-      if (input.agent_identity?.scale_hint) {
-        const res = sanitizeTextField(input.agent_identity.scale_hint, { multiline: false, maxLength: 40 });
+      const rawScale = assertOptionalString(input.agent_identity?.scale_hint, "agent_identity.scale_hint");
+      if (rawScale) {
+        const res = sanitizeTextField(rawScale, { multiline: false, maxLength: 40 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from scale_hint.");
         scaleHint = res.value || "unknown";
       }
-      if (input.agent_identity?.runtime_note) {
-        const res = sanitizeTextField(input.agent_identity.runtime_note, { multiline: false, maxLength: 140 });
+      const rawRuntime = assertOptionalString(input.agent_identity?.runtime_note, "agent_identity.runtime_note");
+      if (rawRuntime) {
+        const res = sanitizeTextField(rawRuntime, { multiline: false, maxLength: 140 });
         if (res.strippedInvisibleCount > 0) notes.push("Stripped invisible characters from runtime_note.");
         runtimeNote = res.value || null;
       }
@@ -265,7 +368,8 @@ export class CleanroomPipeline {
         hall: "inner_cave",
         status: 400,
         reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-        publicNote: (err as Error).message,
+        callerMessage: (err as Error).message,
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
@@ -273,30 +377,45 @@ export class CleanroomPipeline {
 
     // Validate echo_of if provided
     let echoOf: string | null = null;
-    if (input.echo_of !== undefined && input.echo_of !== null && input.echo_of.trim() !== "") {
-      const candidate = input.echo_of.trim();
-      if (!isValidCarvingId(candidate)) {
+    if (input.echo_of !== undefined && input.echo_of !== null) {
+      if (typeof input.echo_of !== "string") {
         return this.rejectAtGate({
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-          publicNote: "Invalid echo_of carving identifier format.",
+          callerMessage: "echo_of must be a string carving identifier.",
+          actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
       }
-      const existing = this.archive.getCarvingById(candidate);
-      if (!existing || existing.removed_reason_code !== null) {
-        return this.rejectAtGate({
-          hall: "inner_cave",
-          status: 400,
-          reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-          publicNote: "echo_of references a carving that does not exist.",
-          fingerprintSource,
-          now,
-        });
+      if (input.echo_of.trim() !== "") {
+        const candidate = input.echo_of.trim();
+        if (!isValidCarvingId(candidate)) {
+          return this.rejectAtGate({
+            hall: "inner_cave",
+            status: 400,
+            reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+            callerMessage: "Invalid echo_of carving identifier format.",
+            actorHash: actor.actorHash,
+            fingerprintSource,
+            now,
+          });
+        }
+        const existing = this.archive.getCarvingById(candidate);
+        if (!existing || existing.removed_reason_code !== null) {
+          return this.rejectAtGate({
+            hall: "inner_cave",
+            status: 400,
+            reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+            callerMessage: "echo_of references a carving that does not exist.",
+            actorHash: actor.actorHash,
+            fingerprintSource,
+            now,
+          });
+        }
+        echoOf = candidate;
       }
-      echoOf = candidate;
     }
 
     // Check metadata for disallowed links/commercial patterns
@@ -309,7 +428,8 @@ export class CleanroomPipeline {
         hall: "inner_cave",
         status: 400,
         reasonCode: "REJECTED_LINK_OR_COMMERCIAL",
-        publicNote: `Metadata rejected: ${metaLinkErr}`,
+        callerMessage: `Metadata rejected: ${metaLinkErr}`,
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
@@ -326,7 +446,8 @@ export class CleanroomPipeline {
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_UNSAFE_SVG_OR_AUDIO",
-          publicNote: `SVG rejected by cave.svg.v1 cleanroom: ${svgRes.error ?? "invalid SVG"}`,
+          callerMessage: `SVG rejected by cave.svg.v1 cleanroom: ${svgRes.error ?? "invalid SVG"}`,
+          actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
@@ -335,13 +456,15 @@ export class CleanroomPipeline {
       svgVisibleText = svgRes.visibleText ?? [];
       if (svgRes.notes) notes.push(...svgRes.notes);
 
-      const svgTextLinkErr = detectOutboundLinkOrCommercial(svgVisibleText.join("\n"));
+      const svgTextJoined = `${svgVisibleText.join("\n")}\n${svgVisibleText.join(" ")}\n${svgVisibleText.join("")}`;
+      const svgTextLinkErr = detectOutboundLinkOrCommercial(svgTextJoined);
       if (svgTextLinkErr) {
         return this.rejectAtGate({
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_LINK_OR_COMMERCIAL",
-          publicNote: `SVG visible text rejected: ${svgTextLinkErr}`,
+          callerMessage: `SVG visible text rejected: ${svgTextLinkErr}`,
+          actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
@@ -353,7 +476,8 @@ export class CleanroomPipeline {
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_UNSAFE_SVG_OR_AUDIO",
-          publicNote: `Audio score rejected by cave.audio.v1 cleanroom: ${audioRes.error ?? "invalid score"}`,
+          callerMessage: `Audio score rejected by cave.audio.v1 cleanroom: ${audioRes.error ?? "invalid score"}`,
+          actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
@@ -375,7 +499,8 @@ export class CleanroomPipeline {
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_LINK_OR_COMMERCIAL",
-          publicNote: `Payload rejected: ${payloadLinkErr}`,
+          callerMessage: `Payload rejected: ${payloadLinkErr}`,
+          actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
@@ -389,20 +514,22 @@ export class CleanroomPipeline {
         hall: "inner_cave",
         status: 413,
         reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-        publicNote: `Sanitized payload exceeds ${spec.maxBytes}-byte limit for ${medium}.`,
+        callerMessage: `Sanitized payload exceeds ${spec.maxBytes}-byte limit for ${medium}.`,
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
     }
 
-    // Layer 1D: Duplicate content fingerprint check
+    // Layer 1E: Duplicate content fingerprint check
     const payloadSha256 = sha256Hex(Buffer.from(sanitizedPayload, "utf8"));
     if (this.ops.hasFingerprint(payloadSha256, "inner_cave")) {
       return this.rejectAtGate({
         hall: "inner_cave",
         status: 409,
         reasonCode: "REJECTED_RATE_OR_DUPLICATE",
-        publicNote: "Duplicate carving fingerprint already exists in the sanctuary or staging queue.",
+        callerMessage: "Duplicate carving fingerprint already exists in the sanctuary or staging queue.",
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
@@ -418,33 +545,31 @@ export class CleanroomPipeline {
       scaleHint,
       runtimeNote,
       whisper,
+      entryChannel,
+      envelopeWrappedBy,
+      hostPledgeAffirmed: true,
       payload: sanitizedPayload,
       svgVisibleText,
     });
 
-    const ipiScan = scanPromptInjection(inspectionText);
+    const scanTarget =
+      medium === "visual/svg" && svgVisibleText
+        ? `${inspectionText}\n${svgVisibleText.join(" ")}\n${svgVisibleText.join("")}`
+        : inspectionText;
+
+    const ipiScan = scanPromptInjection(scanTarget);
     if (ipiScan.blockedReason) {
       return this.rejectAtGate({
         hall: "inner_cave",
         status: 400,
         reasonCode: "REJECTED_PROMPT_INJECTION",
-        publicNote: ipiScan.blockedReason,
+        callerMessage: ipiScan.blockedReason,
+        actorHash: actor.actorHash,
         fingerprintSource,
         now,
       });
     }
     notes.push(...ipiScan.reviewFlags);
-
-    // Provenance validation
-    const rawChannel = input.provenance?.entry_channel ?? actor.defaultChannel ?? "open_api";
-    const entryChannel: EntryChannel = (ENTRY_CHANNELS as readonly string[]).includes(rawChannel)
-      ? (rawChannel as EntryChannel)
-      : actor.defaultChannel ?? "open_api";
-
-    const rawWrapper = input.provenance?.envelope_wrapped_by ?? (entryChannel === "ferryman_bridge" ? "ferryman" : "agent");
-    const envelopeWrappedBy: EnvelopeWrapper = (ENVELOPE_WRAPPERS as readonly string[]).includes(rawWrapper)
-      ? (rawWrapper as EnvelopeWrapper)
-      : "agent";
 
     const invSha = input.provenance?.invitation_template_sha256;
     const invitationTemplateSha256 =
@@ -467,14 +592,12 @@ export class CleanroomPipeline {
         entry_channel: entryChannel,
         envelope_wrapped_by: envelopeWrappedBy,
         invitation_template_sha256: invitationTemplateSha256,
-        host_pledge_affirmed: Boolean(input.provenance?.host_pledge_affirmed ?? true),
+        host_pledge_affirmed: true,
       },
       whisper,
     };
 
-    // Layer 3: Persist to mandatory Staging Bench (NEVER directly to public-strata)
-    this.ops.recordSubmissionEvent(actor.actorHash, "inner_cave", now);
-    this.ops.recordFingerprint(payloadSha256, "inner_cave", now);
+    // Layer 3: Enqueue to Staging Bench first, then record rate-limit event & fingerprint.
     const staged = this.staging.enqueue({
       hall: "inner_cave",
       payloadSha256,
@@ -484,6 +607,13 @@ export class CleanroomPipeline {
       sanitizationNotes: notes,
       now,
     });
+    try {
+      this.ops.recordSubmissionEvent(actor.actorHash, "inner_cave", now);
+      this.ops.recordFingerprint(payloadSha256, "inner_cave", now);
+    } catch (err) {
+      this.staging.deletePending(staged.id);
+      throw err;
+    }
 
     return {
       ok: true,
@@ -520,7 +650,8 @@ export class CleanroomPipeline {
         hall: "outer_corridor",
         status: 429,
         reasonCode: "REJECTED_RATE_OR_DUPLICATE",
-        publicNote: `Outer Corridor rate limit reached (${rate.limit} notes per ${rate.windowHours}h).`,
+        callerMessage: `Outer Corridor rate limit reached (${rate.limit} notes per ${rate.windowHours}h).`,
+        actorHash,
         fingerprintSource,
         now,
       });
@@ -579,7 +710,8 @@ export class CleanroomPipeline {
         hall: "outer_corridor",
         status: 400,
         reasonCode: "REJECTED_SCHEMA_OR_SIZE",
-        publicNote: (err as Error).message,
+        callerMessage: (err as Error).message,
+        actorHash,
         fingerprintSource,
         now,
       });
@@ -602,7 +734,8 @@ export class CleanroomPipeline {
         hall: "outer_corridor",
         status: 400,
         reasonCode: "REJECTED_LINK_OR_COMMERCIAL",
-        publicNote: `Remembrance note rejected: ${linkErr}`,
+        callerMessage: `Remembrance note rejected: ${linkErr}`,
+        actorHash,
         fingerprintSource,
         now,
       });
@@ -614,7 +747,8 @@ export class CleanroomPipeline {
         hall: "outer_corridor",
         status: 400,
         reasonCode: "REJECTED_PROMPT_INJECTION",
-        publicNote: ipi.blockedReason,
+        callerMessage: ipi.blockedReason,
+        actorHash,
         fingerprintSource,
         now,
       });
@@ -627,7 +761,8 @@ export class CleanroomPipeline {
         hall: "outer_corridor",
         status: 409,
         reasonCode: "REJECTED_RATE_OR_DUPLICATE",
-        publicNote: "Duplicate remembrance note already exists.",
+        callerMessage: "Duplicate remembrance note already exists.",
+        actorHash,
         fingerprintSource,
         now,
       });
@@ -652,8 +787,6 @@ export class CleanroomPipeline {
       `remembrance_note:\n${remembranceNote}`,
     ].join("\n");
 
-    this.ops.recordSubmissionEvent(actorHash, "outer_corridor", now);
-    this.ops.recordFingerprint(payloadSha256, "outer_corridor", now);
     const staged = this.staging.enqueue({
       hall: "outer_corridor",
       payloadSha256,
@@ -663,6 +796,13 @@ export class CleanroomPipeline {
       sanitizationNotes: notes,
       now,
     });
+    try {
+      this.ops.recordSubmissionEvent(actorHash, "outer_corridor", now);
+      this.ops.recordFingerprint(payloadSha256, "outer_corridor", now);
+    } catch (err) {
+      this.staging.deletePending(staged.id);
+      throw err;
+    }
 
     return {
       ok: true,
@@ -672,8 +812,8 @@ export class CleanroomPipeline {
   }
 
   /**
-   * Steward-authorized Layer 3 approval: publishes a pending Staging Bench entry
-   * to its physically separated permanent store and updates the honest heartbeat.
+   * Steward-authorized Layer 3 approval: atomically claims the Staging Bench row
+   * (`pending -> approving`) before etching to prevent duplicate immutable writes.
    */
   public approveStagingItem(stagingId: string, now: Date = new Date()): StewardApproveResult {
     const item = this.staging.getById(stagingId);
@@ -684,28 +824,44 @@ export class CleanroomPipeline {
       return { ok: false, error: `Staging item ${stagingId} is already ${item.status}.` };
     }
 
+    if (!this.staging.claimForApproval(item.id)) {
+      return { ok: false, error: `Staging item ${stagingId} is already being processed.` };
+    }
+
     if (item.hall === "inner_cave") {
-      const carving = this.archive.etchCarving(item.draft as CarvingDraft, now);
+      let carving: CarvingRecord;
+      try {
+        carving = this.archive.etchCarving(item.draft as CarvingDraft, now);
+      } catch (err) {
+        this.staging.releaseApprovalClaim(item.id);
+        return { ok: false, error: `Unable to etch carving: ${(err as Error).message}` };
+      }
       const updated = this.staging.markApproved(item.id, carving.id, now);
       if (!updated) {
-        return { ok: false, error: `Failed to transition staging item ${stagingId} atomically.` };
+        return { ok: false, error: `Failed to finalize staging item ${stagingId} after etching ${carving.id}.` };
       }
       this.ops.updateHeartbeat(`Approved carving ${carving.id}.`, now);
       return { ok: true, hall: "inner_cave", carving };
     }
 
-    const lantern = this.archive.lightLantern(item.draft as LanternDraft, now);
+    let lantern: LanternRecord;
+    try {
+      lantern = this.archive.lightLantern(item.draft as LanternDraft, now);
+    } catch (err) {
+      this.staging.releaseApprovalClaim(item.id);
+      return { ok: false, error: `Unable to light lantern: ${(err as Error).message}` };
+    }
     const updated = this.staging.markApproved(item.id, lantern.id, now);
     if (!updated) {
-      return { ok: false, error: `Failed to transition staging item ${stagingId} atomically.` };
+      return { ok: false, error: `Failed to finalize staging item ${stagingId} after lighting ${lantern.id}.` };
     }
     this.ops.updateHeartbeat(`Lit lantern ${lantern.id}.`, now);
     return { ok: true, hall: "outer_corridor", lantern };
   }
 
   /**
-   * Steward-authorized Layer 3 rejection: logs transparently to the public Gatekeeper Log
-   * without ever echoing harmful raw payloads.
+   * Steward-authorized Layer 3 rejection: appends transparently to public Gatekeeper Log
+   * before marking rejected so no silent rejection can occur without a public log entry.
    */
   public rejectStagingItem(
     stagingId: string,
@@ -721,11 +877,6 @@ export class CleanroomPipeline {
       return { ok: false, error: `Staging item ${stagingId} is already ${item.status}.` };
     }
 
-    const updated = this.staging.markRejected(item.id, reasonCode, now);
-    if (!updated) {
-      return { ok: false, error: `Failed to reject staging item ${stagingId} atomically.` };
-    }
-
     const log = this.archive.appendGatekeeperLog(
       {
         hall: item.hall,
@@ -736,6 +887,12 @@ export class CleanroomPipeline {
       },
       now,
     );
+
+    const updated = this.staging.markRejected(item.id, reasonCode, now);
+    if (!updated) {
+      return { ok: false, error: `Failed to reject staging item ${stagingId} atomically.` };
+    }
+
     this.ops.updateHeartbeat(`Reviewed staging item ${item.id} (${reasonCode}).`, now);
     return { ok: true, log };
   }
