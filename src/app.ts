@@ -1,0 +1,72 @@
+import { Hono } from "hono";
+import { CleanroomPipeline } from "./cleanroom/pipeline.js";
+import type { CaveConfig } from "./config/index.js";
+import { ArchiveStore, type InnerCaveReadPort, type OuterCorridorReadPort } from "./strata/archive-store.js";
+import { OpsStore } from "./strata/ops-store.js";
+import { StagingStore } from "./strata/staging-store.js";
+import { buildApiRouter } from "./web/api.js";
+import { buildWebRouter } from "./web/routes.js";
+
+export interface StoneAndLanternInstance {
+  readonly app: Hono;
+  readonly config: CaveConfig;
+  readonly archive: ArchiveStore;
+  readonly innerRead: InnerCaveReadPort;
+  readonly outerRead: OuterCorridorReadPort;
+  readonly staging: StagingStore;
+  readonly ops: OpsStore;
+  readonly pipeline: CleanroomPipeline;
+  close(): void;
+}
+
+export function createStoneAndLanternApp(
+  config: CaveConfig,
+  options: { repoRoot?: string } = {},
+): StoneAndLanternInstance {
+  const repoRoot = options.repoRoot ?? process.cwd();
+  const archive = new ArchiveStore(config.paths, repoRoot);
+  const innerRead = archive.getInnerCaveReadPort();
+  const outerRead = archive.getOuterCorridorReadPort();
+  const staging = new StagingStore(config.paths.stagingDbPath);
+  const ops = new OpsStore(config.paths.opsDbPath, config.stewardKeyHash);
+  const pipeline = new CleanroomPipeline({ config, archive, staging, ops });
+
+  const app = new Hono();
+
+  const apiRouter = buildApiRouter({
+    config,
+    innerRead,
+    archive,
+    staging,
+    ops,
+    pipeline,
+  });
+
+  const webRouter = buildWebRouter({
+    config,
+    innerRead,
+    outerRead,
+    ops,
+    pipeline,
+    repoRoot,
+  });
+
+  app.route("/", apiRouter);
+  app.route("/", webRouter);
+
+  return {
+    app,
+    config,
+    archive,
+    innerRead,
+    outerRead,
+    staging,
+    ops,
+    pipeline,
+    close() {
+      archive.close();
+      staging.close();
+      ops.close();
+    },
+  };
+}
