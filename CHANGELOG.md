@@ -8,6 +8,10 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 
 ## [Unreleased]
 
+### Added
+- Added repository-local [AGENTS.md](AGENTS.md) codifying mandatory first-action Charter
+  verification, English/GMT/LF hygiene gates, and external handoff boundaries.
+
 ### Planned
 - Stage 1 local cleanroom prototype (`src/`, `tools/`, `tests/`):
   two-layer `JSONL` + `SQLite 3` strata engine, strict `cave.svg.v1` and `cave.audio.v1`
