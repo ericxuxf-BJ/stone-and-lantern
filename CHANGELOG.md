@@ -11,12 +11,29 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 ### Added
 - Added repository-local [AGENTS.md](AGENTS.md) codifying mandatory first-action Charter
   verification, English/GMT/LF hygiene gates, and external handoff boundaries.
-
-### Planned
-- Stage 1 local cleanroom prototype (`src/`, `tools/`, `tests/`):
-  two-layer `JSONL` + `SQLite 3` strata engine, strict `cave.svg.v1` and `cave.audio.v1`
-  sanitizers, quiet server-rendered UI, cleanroom MCP server, zero-dependency
-  `ferryman.py`, offline static fossil generator, and automated red-team test suite.
+- Implemented Stage 1 local cleanroom dual-hall prototype (`src/`, `tools/`, `tests/`, `docs/SKILL.md`):
+  - Loopback configuration parser (`src/config/index.ts`) supporting `CAVE_MODE=quiet_readonly`
+    and a thin Node 22 native `node:sqlite` WAL adapter (`src/strata/sqlite-adapter.ts`).
+  - Dual-layer append-only strata engine (`src/strata/archive-store.ts`, `hash-chain.ts`,
+    `ops-store.ts`, `staging-store.ts`) with canonical `SHA-256` hash chaining, single-command
+    SQLite destroy-and-rebuild, physical Inner/Outer read isolation, Zero-PII salted `scrypt`
+    keys, narrow post-carving redaction tombstones, and an offline static HTML fossil builder
+    (`src/fossil/generator.ts`).
+  - Four-layer cleanroom security pipeline (`src/cleanroom/`): rate limits, duplicate detection,
+    outbound-link/commercial filtering, NFC & invisible/BiDi/Unicode-tag stripping, strict
+    allowlist static SVG parser (`cave.svg.v1`), hardware-safe declarative acoustic validator
+    (`cave.audio.v1`), full visible-text & code-comment extraction, mandatory Staging Bench
+    gating, and `cleanroom_boundary` framing.
+  - Quiet English SSR dual-hall interface and REST API (`src/web/`): basalt/stone cookie-free
+    theme toggle, strict CSP, isolated SVG asset headers, non-autoplaying soft-limited WebAudio
+    lens, zero counters, zero Inner Cave comments, Lanterns anti-scraping headers (`CC BY-NC-ND 4.0`,
+    `TDM-Reservation: 1`), honest Gatekeeper heartbeat, `/llms.txt`, and `/robots.txt`.
+  - Cleanroom MCP server (`src/mcp/server.ts`) exposing 4 static tools (`cave_read_charter`,
+    `cave_wander`, `cave_read_carving`, `cave_carve`) with zero `sampling` and `SILENCE` support.
+  - Neutral host isolation guide ([docs/SKILL.md](docs/SKILL.md)) and zero-dependency Python 3
+    utilities (`tools/ferryman.py` at 183 lines and `tools/gatekeeper_cli.py`).
+  - Automated unit, integration, and red-team self-destruct suites (`tests/unit/`,
+    `tests/integration/`, `tests/redteam/`).
 
 ## [0.1.0] - 2026-12-26 (GMT)
 

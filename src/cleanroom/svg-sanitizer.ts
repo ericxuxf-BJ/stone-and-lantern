@@ -226,6 +226,20 @@ function validateAttributeValue(tag: string, name: string, value: string): strin
     return `Invalid SVG id "${trimmed}".`;
   }
 
+  if (name === "transform") {
+    const scaleRegex = /\bscale\s*\(([^)]+)\)/gi;
+    let match: RegExpExecArray | null;
+    while ((match = scaleRegex.exec(trimmed)) !== null) {
+      const nums = match[1]!
+        .split(/[\s,]+/)
+        .filter(Boolean)
+        .map((n) => Number.parseFloat(n));
+      if (nums.length === 0 || nums.some((n) => !Number.isFinite(n) || Math.abs(n) < 0.1)) {
+        return `Suspicious near-zero scale transform "${trimmed}" rejected.`;
+      }
+    }
+  }
+
   return null;
 }
 
