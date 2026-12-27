@@ -13,6 +13,7 @@ import {
   utcYearMonth,
   verifyCarvingRecordIntegrity,
 } from "./hash-chain.js";
+import { READ_ME_IN_100_YEARS_TEXT } from "./sanctuary-constants.js";
 import { SqliteDb } from "./sqlite-adapter.js";
 import {
   MEDIUM_SPECS,
@@ -448,6 +449,12 @@ export class ArchiveStore {
           fs.writeFileSync(dstPath, text, "utf8");
         }
       }
+    }
+
+    const primerPath = path.join(this.paths.publicStrataDir, "READ_ME_IN_100_YEARS.txt");
+    const existingPrimer = fs.existsSync(primerPath) ? fs.readFileSync(primerPath, "utf8") : null;
+    if (existingPrimer !== READ_ME_IN_100_YEARS_TEXT) {
+      fs.writeFileSync(primerPath, READ_ME_IN_100_YEARS_TEXT, "utf8");
     }
   }
 

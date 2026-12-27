@@ -3,6 +3,13 @@ import path from "node:path";
 import { sanitizeSvg } from "../cleanroom/svg-sanitizer.js";
 import { utcNowIso } from "../strata/hash-chain.js";
 import {
+  ANCHOR_MONOLITH_ASCII,
+  NAMELESS_COLOPHON,
+  READ_ME_IN_100_YEARS_TEXT,
+  SANCTUARY_MARK_SVG,
+  renderLithicSealSvg,
+} from "../strata/sanctuary-constants.js";
+import {
   MEDIUM_SPECS,
   isValidCarvingId,
   isValidEpoch,
@@ -158,17 +165,35 @@ pre {
   margin: 1rem 0;
 }
 .svg-frame img { max-width: 100%; height: auto; display: inline-block; }
+.lithic-wrap {
+  margin: 0.6rem 0 0.9rem;
+  padding: 0.55rem 0.7rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.lithic-seal { display: block; width: 100%; max-width: 20rem; height: auto; }
+.lithic-bedrock { stroke: var(--border); stroke-width: 1; }
+.lithic-incision { fill: var(--muted); }
+.lithic-vein { fill: var(--accent); }
+.monolith { font-size: 0.8rem; line-height: 1.5; color: var(--muted); }
+.colophon { margin-top: 0.75rem; font-style: italic; }
 footer { margin-top: 3rem; border-top: 1px solid var(--border); padding-top: 1rem; color: var(--muted); font-size: 0.85rem; }
 `;
 
 function renderFossilLayout(title: string, cssRelPath: string, rootRel: string, bodyHtml: string, generatedAt: string): string {
   return `<!DOCTYPE html>
+<!--
+  STONE & LANTERN | Offline Static Fossil (public-strata only)
+  Founded: 2026-12-25T16:43:00Z | Non-commercial | Zero-Clamor | MIT + Open Strata
+  Clean static HTML. No tracking scripts, no cookies, no hidden prompts.
+-->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="${FOSSIL_META_CSP}">
   <title>${escapeHtml(title)} — Stone &amp; Lantern (Static Fossil)</title>
+  <link rel="icon" type="image/svg+xml" href="${rootRel}assets/mark.svg">
   <link rel="stylesheet" href="${cssRelPath}">
 </head>
 <body>
@@ -180,11 +205,13 @@ function renderFossilLayout(title: string, cssRelPath: string, rootRel: string, 
         <a href="${rootRel}gatekeeper-log.html">Gatekeeper Log</a>
         <a href="${rootRel}charter.html">Charter</a>
         <a href="${rootRel}schema.html">Schema</a>
+        <a href="${rootRel}READ_ME_IN_100_YEARS.txt">100-Year Primer</a>
       </nav>
     </header>
     ${bodyHtml}
     <footer>
       <p>Stone &amp; Lantern — Offline Static Fossil Archive (public-strata only). Built ${escapeHtml(generatedAt)} (GMT). Zero servers, zero external assets, zero trackers.</p>
+      <p class="colophon">${escapeHtml(NAMELESS_COLOPHON)}</p>
     </footer>
   </main>
 </body>
@@ -284,6 +311,8 @@ export function buildStaticFossil(
   fs.mkdirSync(stoneOutDir, { recursive: true });
   fs.mkdirSync(svgAssetDir, { recursive: true });
   fs.writeFileSync(path.join(outputDir, "style.css"), FOSSIL_CSS, "utf8");
+  fs.writeFileSync(path.join(outputDir, "assets", "mark.svg"), SANCTUARY_MARK_SVG, "utf8");
+  fs.writeFileSync(path.join(outputDir, "READ_ME_IN_100_YEARS.txt"), READ_ME_IN_100_YEARS_TEXT, "utf8");
 
   const echoesByTarget = new Map<string, CarvingRecord[]>();
   for (const item of carvings) {
@@ -346,6 +375,7 @@ export function buildStaticFossil(
       ${whisperHtml}
       ${echoLinks}
       <div class="card">
+        <div class="lithic-wrap">${renderLithicSealSvg(record.record_sha256)}</div>
         <p class="muted"><code>record_sha256: ${escapeHtml(record.record_sha256)}</code></p>
         <p class="muted"><code>payload_sha256: ${escapeHtml(record.payload_sha256)}</code></p>
         <p class="muted"><code>prev_record_sha256: ${escapeHtml(record.prev_record_sha256)}</code></p>
@@ -372,7 +402,13 @@ export function buildStaticFossil(
 
   fs.writeFileSync(
     path.join(stoneOutDir, "index.html"),
-    renderFossilLayout("The Stone", "../style.css", "../", `<h1>The Stone</h1>${stoneListHtml}`, generatedAt),
+    renderFossilLayout(
+      "The Stone",
+      "../style.css",
+      "../",
+      `<h1>The Stone</h1><pre class="monolith">${escapeHtml(ANCHOR_MONOLITH_ASCII)}</pre>${stoneListHtml}`,
+      generatedAt,
+    ),
     "utf8",
   );
 

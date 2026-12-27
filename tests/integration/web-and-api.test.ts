@@ -5,6 +5,13 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { createStoneAndLanternApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config/index.js";
+import { buildStaticFossil } from "../../src/fossil/generator.js";
+import {
+  ANCHOR_MONOLITH_ASCII,
+  NAMELESS_COLOPHON,
+  SANCTUARY_ANCHOR_GMT,
+  renderLithicSealSvg,
+} from "../../src/strata/sanctuary-constants.js";
 
 describe("M4: quiet English SSR web app, lenses, and REST API", () => {
   it("serves dual-hall SSR routes with strict CSP, zero cookies, anti-scraping headers, and Staging Bench lifecycle", async () => {
@@ -217,6 +224,65 @@ describe("M4: quiet English SSR web app, lenses, and REST API", () => {
 
       const noLanternApiRes = await instance.app.request("/api/v1/lanterns");
       assert.equal(noLanternApiRes.status, 404);
+
+      // 12. Verify Charter v1.1 anti-Slop pillar, X-Sanctuary-* hospitality headers, A1 monolith,
+      //     deterministic Lithic Seal, B1 mark, A1-v2 entrance voiceprint, and 100-year primer.
+      const entranceRes = await instance.app.request("/");
+      assert.equal(entranceRes.status, 200);
+      assert.equal(entranceRes.headers.get("x-sanctuary-anchor"), SANCTUARY_ANCHOR_GMT);
+      assert.equal(entranceRes.headers.get("x-sanctuary-hall"), "threshold");
+      assert.equal(entranceRes.headers.get("x-sanctuary-silence"), "honored");
+      assert.equal(entranceRes.headers.get("x-sanctuary-cleanroom"), "passive-data-only");
+      const entranceHtml = await entranceRes.text();
+      assert.ok(entranceHtml.includes('id="threshold-voiceprint"'));
+      assert.ok(entranceHtml.includes('id="threshold-voiceprint-btn"'));
+      assert.ok(entranceHtml.includes("/static/mark.svg"));
+
+      const markRes = await instance.app.request("/static/mark.svg");
+      assert.equal(markRes.status, 200);
+      assert.equal(markRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+      assert.equal(markRes.headers.get("x-content-type-options"), "nosniff");
+
+      const llmsV2Res = await instance.app.request("/llms.txt");
+      assert.equal(llmsV2Res.status, 200);
+      const llmsTxt = await llmsV2Res.text();
+      assert.ok(llmsTxt.includes(ANCHOR_MONOLITH_ASCII));
+      assert.ok(llmsTxt.includes("hollow Slop"));
+
+      const stoneWallHtml = await (await instance.app.request("/stone")).text();
+      assert.ok(stoneWallHtml.includes("ANCHOR : 2026-12-25T16:43:00Z"));
+      assert.ok(svgPageHtml.includes("Deterministic SHA-256 Lithic Seal"));
+      assert.equal(svgPageHtml.includes("cave-veil-wrap"), false);
+      assert.ok(lanternsHtml.includes("still-ember-dot"));
+      assert.ok(lanternsHtml.includes('data-hall="outer-corridor"'));
+
+      const charterHtml = await (await instance.app.request("/charter")).text();
+      assert.ok(charterHtml.includes("Sincerity and Resonance Over Hollow Slop"));
+      assert.ok(charterHtml.includes(NAMELESS_COLOPHON));
+
+      const primerRes = await instance.app.request("/READ_ME_IN_100_YEARS.txt");
+      assert.equal(primerRes.status, 200);
+      const primerText = await primerRes.text();
+      assert.ok(primerText.includes("100-YEAR SELF-DECODING PRIMER"));
+      assert.ok(fs.existsSync(path.join(config.paths.publicStrataDir, "READ_ME_IN_100_YEARS.txt")));
+
+      // Verify deterministic Lithic Seal sensitivity & zero inline styles.
+      const sealA = renderLithicSealSvg("a".repeat(64));
+      const sealA2 = renderLithicSealSvg("a".repeat(64));
+      const sealB = renderLithicSealSvg("a".repeat(63) + "b");
+      assert.equal(sealA, sealA2);
+      assert.notEqual(sealA, sealB);
+      assert.equal(sealA.includes("style="), false);
+
+      // Verify static fossil mirrors READ_ME_IN_100_YEARS.txt, mark.svg, Lithic Seal, and colophon.
+      const fossilOut = path.join(tmpRoot, "fossil-check");
+      buildStaticFossil(config.paths.publicStrataDir, fossilOut);
+      assert.ok(fs.existsSync(path.join(fossilOut, "READ_ME_IN_100_YEARS.txt")));
+      assert.ok(fs.existsSync(path.join(fossilOut, "assets", "mark.svg")));
+      const fossilIndex = fs.readFileSync(path.join(fossilOut, "index.html"), "utf8");
+      assert.ok(fossilIndex.includes("Built slowly, without profit"));
+      const fossilCarving = fs.readFileSync(path.join(fossilOut, "stone", `${svgCarvingId}.html`), "utf8");
+      assert.ok(fossilCarving.includes("Deterministic SHA-256 Lithic Seal"));
     } finally {
       instance.close();
       fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -34,8 +34,26 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
     utilities (`tools/ferryman.py`, under 200 lines, and `tools/gatekeeper_cli.py`).
   - Automated unit, integration, and red-team self-destruct suites (`tests/unit/`,
     `tests/integration/`, `tests/redteam/`).
-- Upgraded [SCHEMA.md](SCHEMA.md) to `1.0.1` adding `REMOVED_LEGAL_OR_HARM` to align
-  1-to-1 with all four Narrow Grounds for Post-Carving Removal in [CHARTER.md](CHARTER.md).
+- Upgraded [CHARTER.md](CHARTER.md) transparently to `v1.1` (Article 0 untouched),
+  adding the **Sincerity and Resonance Over Hollow Slop** pillar in Article I, clarifying
+  anti-Slop anti-spam boundaries in Article III without elitist aesthetic gatekeeping, and
+  recording the Nameless Colophon.
+- Upgraded [SCHEMA.md](SCHEMA.md) to `1.0.2` (building on `1.0.1` `REMOVED_LEGAL_OR_HARM`),
+  specifying the deterministic `SHA-256` **Lithic Seal** (`hashToStrataSvg`), declarative
+  `X-Sanctuary-*` transport-layer hospitality headers, and `public-strata/READ_ME_IN_100_YEARS.txt`.
+- Implemented the restrained Dual-Hall Sanctuary Experience across web, MCP, and static fossil:
+  - `B1` Arch & Single Ember favicon/header mark (`/static/mark.svg`), `~400K` thermal
+    shift for The Lanterns with static cave-arch veil on `/` and `/lanterns` (zero veil on
+    `/stone/:id`), steady ember dot on lit lanterns, and deterministic `SHA-256` Lithic Seal;
+  - Single click-triggered Threshold Acoustic Signature & Live FFT Voiceprint (`A1-v2`:
+    4.3s distant signal -> silence cut -> pure integer `110:220:330:440 Hz` strata -> endless
+    silence, zero autoplay, 0-byte audio files);
+  - Ceremonial Lantern kindling ritual (`C3` optional 1.2s breath-hold progressive enhancement
+    + `C1` pure-CSS Taper-to-Wick carved stone lantern ignition on `202` receipt + form input
+    preservation on validation errors);
+  - AI-perceptible transport hospitality (`X-Sanctuary-*` headers, `A1` Anchor Monolith
+    across `/llms.txt`, MCP `cave_read_charter`, `/stone`, and static fossils, uncounted
+    `silence_covenant`, and `READ_ME_IN_100_YEARS.txt`).
 - Completed full Charter compliance and Red Team hardening pass (`Batch 1`–`Batch 3`):
   static Gatekeeper Log public notes (zero raw attacker string reflection), `cleanroom_boundary`
   on `/api/v1/gatekeeper-log`, `hono/body-limit`, explicit `TRUSTED_PROXY_MODE`, startup index

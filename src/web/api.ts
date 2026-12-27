@@ -10,6 +10,7 @@ import type { CaveConfig } from "../config/index.js";
 import { ArchiveError, type ArchiveStore, type InnerCaveReadPort } from "../strata/archive-store.js";
 import { utcNowIso } from "../strata/hash-chain.js";
 import type { OpsStore } from "../strata/ops-store.js";
+import { SANCTUARY_ANCHOR_GMT } from "../strata/sanctuary-constants.js";
 import type { StagingStore } from "../strata/staging-store.js";
 import {
   GATEKEEPER_REASON_CODES,
@@ -71,12 +72,20 @@ export function buildApiRouter(deps: {
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");
     c.header("Cache-Control", "no-store");
+    c.header("X-Sanctuary-Anchor", SANCTUARY_ANCHOR_GMT);
+    c.header("X-Sanctuary-Hall", "inner-cave");
+    c.header("X-Sanctuary-Silence", "honored");
+    c.header("X-Sanctuary-Cleanroom", "passive-data-only");
   });
 
   api.use("/healthz", async (c, next) => {
     await next();
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Cache-Control", "no-store");
+    c.header("X-Sanctuary-Anchor", SANCTUARY_ANCHOR_GMT);
+    c.header("X-Sanctuary-Hall", "threshold");
+    c.header("X-Sanctuary-Silence", "honored");
+    c.header("X-Sanctuary-Cleanroom", "passive-data-only");
   });
 
   api.get("/healthz", (c) => {
