@@ -13,6 +13,7 @@ import {
   ANCHOR_MONOLITH_ASCII,
   READ_ME_IN_100_YEARS_TEXT,
   SANCTUARY_ANCHOR_GMT,
+  SANCTUARY_LINK_HEADER,
   SANCTUARY_MARK_SVG,
 } from "../strata/sanctuary-constants.js";
 import { isValidCarvingId, isValidEpoch } from "../strata/types.js";
@@ -130,6 +131,7 @@ export function buildWebRouter(deps: {
     c.header("X-Sanctuary-Hall", hall);
     c.header("X-Sanctuary-Silence", "honored");
     c.header("X-Sanctuary-Cleanroom", "passive-data-only");
+    c.header("Link", SANCTUARY_LINK_HEADER);
   }
 
   function applyHtmlHeaders(

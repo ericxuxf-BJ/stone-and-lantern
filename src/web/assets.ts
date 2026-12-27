@@ -84,14 +84,14 @@ body[data-hall="inner-cave"] .meta-line {
 .cave-veil-wrap {
   position: relative;
   overflow: hidden;
-  padding-top: 0.35rem;
+  padding-top: 0.45rem;
 }
 
 .cave-veil {
   position: absolute;
   inset: 0 0 auto 0;
   width: 100%;
-  height: 17rem;
+  height: 20rem;
   pointer-events: none;
   z-index: 0;
 }
@@ -99,13 +99,51 @@ body[data-hall="inner-cave"] .meta-line {
 .cave-veil-path {
   fill: var(--veil-fill);
   stroke: var(--veil-stroke);
-  stroke-width: 1.2;
+  stroke-width: 1.25;
 }
 
 .cave-veil-arc {
   fill: none;
   stroke: var(--veil-stroke);
   stroke-width: 0.95;
+}
+
+.cave-veil-shaft {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: caveLightShaft 2.3s cubic-bezier(0.22, 0.78, 0.3, 1) 0.18s 1 both;
+}
+
+.cave-veil-oculus {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: caveOculusWake 1.6s ease-out 0.05s 1 both;
+}
+
+.cave-veil-pool {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cavePoolSettle 2.4s ease-out 0.45s 1 both;
+}
+
+@keyframes caveOculusWake {
+  0% { opacity: 0; transform: scale(0.35); }
+  45% { opacity: 1; transform: scale(1.15); }
+  100% { opacity: 0.88; transform: scale(1); }
+}
+
+@keyframes caveLightShaft {
+  0% { opacity: 0; transform: scaleY(0.06); }
+  55% { opacity: 0.92; transform: scaleY(1); }
+  100% { opacity: 0.74; transform: scaleY(1); }
+}
+
+@keyframes cavePoolSettle {
+  0% { opacity: 0; transform: scale(0.65); }
+  100% { opacity: 0.78; transform: scale(1); }
 }
 
 .cave-veil-body {
@@ -127,7 +165,7 @@ body[data-hall="inner-cave"] .meta-line {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.65rem;
   font-size: 1.12rem;
   letter-spacing: 0.04em;
   color: var(--text);
@@ -142,13 +180,42 @@ body[data-hall="inner-cave"] .meta-line {
 .mark-stroke {
   fill: none;
   stroke: currentColor;
-  stroke-width: 4.2;
+  stroke-width: 2.7;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
-.mark-ember {
+.mark-stroke-inner {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.78;
+}
+
+.mark-strata-sub {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  opacity: 0.65;
+}
+
+.mark-wave {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.05;
+  opacity: 0.64;
+}
+
+.mark-particle {
+  fill: var(--accent-bright);
+}
+
+.mark-oculus {
   fill: var(--accent);
+  opacity: 0.85;
 }
 
 .site-nav {
@@ -570,6 +637,9 @@ pre.raw-stone {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cave-veil-shaft,
+  .cave-veil-oculus,
+  .cave-veil-pool,
   .lantern-alcove.is-lit .k-taper,
   .lantern-alcove.is-lit .k-flame-outer,
   .lantern-alcove.is-lit .k-flame-core,

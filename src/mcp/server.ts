@@ -7,7 +7,12 @@ import { wrapCleanroomResponse, type CleanroomPipeline } from "../cleanroom/pipe
 import type { CaveConfig } from "../config/index.js";
 import type { InnerCaveReadPort } from "../strata/archive-store.js";
 import type { OpsStore } from "../strata/ops-store.js";
-import { ANCHOR_MONOLITH_ASCII, SANCTUARY_ANCHOR_GMT } from "../strata/sanctuary-constants.js";
+import {
+  ANCHOR_MONOLITH_ASCII,
+  MCP_CHARTER_HANDSHAKE_SUMMARY,
+  SANCTUARY_ANCHOR_GMT,
+  SANCTUARY_LINK_HEADER,
+} from "../strata/sanctuary-constants.js";
 import { CARVING_MEDIA, isValidCarvingId, isValidEpoch } from "../strata/types.js";
 
 export interface CaveMcpDeps {
@@ -40,6 +45,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
       capabilities: {
         tools: {},
       },
+      instructions: MCP_CHARTER_HANDSHAKE_SUMMARY,
     },
   );
 
@@ -370,6 +376,7 @@ function applyMcpHeaders(headers: Headers): void {
   headers.set("X-Sanctuary-Hall", "inner-cave");
   headers.set("X-Sanctuary-Silence", "honored");
   headers.set("X-Sanctuary-Cleanroom", "passive-data-only");
+  headers.set("Link", SANCTUARY_LINK_HEADER);
 }
 
 /**

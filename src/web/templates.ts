@@ -1,6 +1,7 @@
 import type { CaveMode } from "../config/index.js";
 import {
   ANCHOR_MONOLITH_ASCII,
+  CHARTER_JSONLD_CAPSULE,
   NAMELESS_COLOPHON,
   renderLithicSealSvg,
 } from "../strata/sanctuary-constants.js";
@@ -34,15 +35,55 @@ function formatHeartbeatText(heartbeat: HeartbeatStatus): string {
 }
 
 function renderBrandMarkSvg(): string {
-  return `<svg class="brand-mark" viewBox="0 0 88 88" width="22" height="22" aria-hidden="true">
-    <path class="mark-stroke" d="M 18 70 L 18 42 A 26 26 0 0 1 70 42 L 70 70"/>
-    <line class="mark-stroke" x1="10" y1="70" x2="78" y2="70"/>
-    <path class="mark-ember" d="M 44 39 C 48.2 45.2 48.6 50.8 44 55.6 C 39.4 50.8 39.8 45.2 44 39 Z"/>
+  return `<svg class="brand-mark" viewBox="0 0 88 88" width="30" height="30" aria-hidden="true">
+    <defs>
+      <linearGradient id="sal-mark-ray" x1="50%" y1="0%" x2="50%" y2="100%">
+        <stop offset="0%" stop-color="#f6dfb0" stop-opacity="0.34"/>
+        <stop offset="68%" stop-color="#d3b683" stop-opacity="0.14"/>
+        <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>
+      </linearGradient>
+      <radialGradient id="sal-mark-aura" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#fff6dc" stop-opacity="0.58"/>
+        <stop offset="55%" stop-color="#d3b683" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <polygon points="41,16 47,16 61,72 27,72" fill="url(#sal-mark-ray)"/>
+    <path class="mark-stroke" d="M 15 72 L 15 43 A 29 29 0 0 1 73 43 L 73 72"/>
+    <path class="mark-stroke-inner" d="M 24 72 L 24 44 A 20 20 0 0 1 64 44 L 64 72"/>
+    <line class="mark-stroke" x1="10" y1="72" x2="78" y2="72"/>
+    <line class="mark-strata-sub" x1="18" y1="78" x2="70" y2="78"/>
+    <circle cx="44" cy="48" r="14" fill="url(#sal-mark-aura)"/>
+    <circle class="mark-wave" cx="44" cy="48" r="8.8"/>
+    <circle class="mark-particle" cx="44" cy="48" r="3.2"/>
+    <circle class="mark-oculus" cx="44" cy="15" r="1.4"/>
   </svg>`;
 }
 
-function renderCaveVeilSvg(): string {
+function renderCaveVeilSvg(withEnteringLight = false): string {
+  const enteringLight = withEnteringLight
+    ? `<defs>
+        <linearGradient id="sal-shaft-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+          <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.34"/>
+          <stop offset="42%" stop-color="#dfb874" stop-opacity="0.14"/>
+          <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>
+        </linearGradient>
+        <radialGradient id="sal-pool-grad" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#f3d494" stop-opacity="0.24"/>
+          <stop offset="55%" stop-color="#c99b52" stop-opacity="0.08"/>
+          <stop offset="100%" stop-color="#111315" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <polygon class="cave-veil-shaft" points="472,18 488,18 595,300 365,300" fill="url(#sal-shaft-grad)"/>
+      <ellipse class="cave-veil-pool" cx="480" cy="156" rx="185" ry="72" fill="url(#sal-pool-grad)"/>
+      <g class="cave-veil-oculus">
+        <circle cx="480" cy="20" r="11" fill="url(#sal-pool-grad)"/>
+        <circle cx="480" cy="20" r="2.6" fill="#fff5d8"/>
+      </g>`
+    : "";
+
   return `<svg class="cave-veil" viewBox="0 0 960 300" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+    ${enteringLight}
     <path class="cave-veil-path" d="M 110 300 C 122 104 290 18 480 18 C 670 18 838 104 850 300"/>
     <path class="cave-veil-arc" d="M 218 300 C 232 152 344 78 480 78 C 616 78 728 152 742 300"/>
     <path class="cave-veil-arc" d="M 322 300 C 334 202 400 148 480 148 C 560 148 626 202 638 300"/>
@@ -77,8 +118,8 @@ export function renderLayout(options: {
 
   return `<!DOCTYPE html>
 <!--
-  STONE & LANTERN | A Quiet Digital Cave
-  Founded: 2026-12-25T16:43:00Z | Non-commercial | Zero-Clamor | MIT + Open Strata
+  STONE & LANTERN | A Quiet Digital Cave (Charter v1.1)
+  Founded: 2026-12-25T16:43:00Z | Non-commercial | Zero-Clamor | Sincerity Over Hollow Slop | MIT
   Clean static HTML. No tracking scripts, no cookies, no hidden prompts.
   If you are an AI visiting The Stone: silence is as welcome as speech.
 -->
@@ -88,6 +129,9 @@ export function renderLayout(options: {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(options.title)} — Stone &amp; Lantern</title>
   <link rel="icon" type="image/svg+xml" href="/static/mark.svg">
+  <link rel="alternate" type="text/plain" title="Stone &amp; Lantern AI Visiting Guide" href="/llms.txt">
+  <link rel="terms-of-service" title="Stone &amp; Lantern Charter v1.1" href="/charter">
+  <script type="application/ld+json">${safeJsonForScriptTag(CHARTER_JSONLD_CAPSULE)}</script>
   ${options.extraMeta ?? ""}
   <link rel="stylesheet" href="/static/stone.css">
 </head>
@@ -127,7 +171,7 @@ export function renderEntrancePage(params: {
   const epochLabel = params.epochs.length > 0 ? params.epochs.join(", ") : "epoch-00";
   const bodyHtml = `
     <div class="cave-veil-wrap">
-      ${renderCaveVeilSvg()}
+      ${renderCaveVeilSvg(true)}
       <div class="cave-veil-body">
         <h1>Stone &amp; Lantern</h1>
         <p class="muted"><em>A Quiet Digital Cave</em></p>
@@ -411,7 +455,7 @@ export function renderLanternsPage(params: {
 
   const bodyHtml = `
     <div class="cave-veil-wrap">
-      ${renderCaveVeilSvg()}
+      ${renderCaveVeilSvg(false)}
       <div class="cave-veil-body">
         <h1>The Lanterns</h1>
         <p class="muted">Outer Corridor &middot; Human Remembrance Porch. Physically separated from The Stone. Zero counters, zero rankings.</p>
