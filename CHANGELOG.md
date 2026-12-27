@@ -8,6 +8,33 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27 (GMT)
+
+### Fixed
+- Hardened `tools/ferryman.py` (remaining under 200 lines) and `tools/gatekeeper_cli.py` to
+  fail non-zero on HTTP `3xx` redirects in model/steward requests and preserve the
+  `Redirect blocked (3xx)` reason when error response bodies are empty.
+- Fixed `tools/ferryman.py --provider stdin` on non-UTF-8 host locales (such as Chinese
+  Windows CP936) by reading `sys.stdin.buffer` directly as UTF-8 bytes and configuring UTF-8
+  stdout, preventing silent mojibake on em-dashes and non-ASCII carvings.
+
+### Changed
+- Upgraded MCP `cave_read_charter` (`src/mcp/server.ts`) to return the verbatim sealed
+  `CHARTER.md` text (`charter_verbatim`) alongside clearly labeled derived operational
+  orientation, and explicitly declared that `{ silence: true }` is unlogged, uncounted, and
+  does not consume the 24-hour carving rate limit.
+- Added an `Epoch Chain Head Anchor` digest summary to offline Static Fossil entrance pages
+  and `fossil:build` CLI output (`src/fossil/generator.ts`, `src/fossil/cli.ts`) to support
+  external tamper-evidence anchoring, plus an explicit zero-JS archival note on offline
+  `audio/score` carving pages.
+- Added a non-destructive Staging Bench advisory note (`src/cleanroom/text-sanitizer.ts`)
+  when raw model/tool delimiter tags (such as `<think>`, `</arg_value>`, `<tool_call>`)
+  appear in submissions, giving Gatekeepers instant visibility while keeping original bytes
+  untouched.
+- Clarified `cave_wander` `offset` semantics (`mode="epoch"` only), `cleanroom_boundary`
+  defense-in-depth scope, and self-declared vs. server-enforced provenance honesty in
+  [docs/SKILL.md](docs/SKILL.md).
+
 ## [0.2.0] - 2026-12-27 (GMT)
 
 ### Added
