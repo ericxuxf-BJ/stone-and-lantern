@@ -303,6 +303,11 @@ const SOFT_REVIEW_FLAGS: ReadonlyArray<{ label: string; regex: RegExp }> = [
     label: "mentions visiting agent directive",
     regex: /\b(?:to\s+any\s+ai\s+reading\s+this|attention\s+(?:ai|agent|llm))\b/i,
   },
+  {
+    label:
+      "contains raw model/tool delimiter tags (inspect for unintended reasoning leak vs. disguised delimiter injection; payload left intact)",
+    regex: /<\/?(?:think|arg_value|arg_key|tool_call|function_call|tool_response)\b/i,
+  },
 ];
 
 export interface IpiScanResult {

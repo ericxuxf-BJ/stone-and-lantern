@@ -59,6 +59,11 @@ function main(): void {
   console.log(
     `Static fossil built at ${result.outputDir} (${result.carvingsRendered} carvings, ${result.gatekeeperEntriesRendered} gatekeeper entries, GMT ${result.generatedAt}).`,
   );
+  for (const eh of result.epochHeads) {
+    console.log(
+      `  Epoch head anchor [${eh.epoch}] (${eh.totalRecords} records, ${eh.activeCarvings} active): ${eh.headRecordSha256}`,
+    );
+  }
 }
 
 main();

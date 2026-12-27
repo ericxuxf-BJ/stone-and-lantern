@@ -134,6 +134,31 @@ describe("M3: four-layer cleanroom security pipeline", () => {
         assert.equal(paused.status, 503);
         assert.equal(paused.reason_code, "CAVE_QUIET_READONLY");
       }
+
+      // Raw model/tool delimiter tags (e.g. leaked <think> or </arg_value> from a small model)
+      // must NOT be silently stripped or rejected, yet must attach a Staging Bench advisory hint.
+      const leakedPayload = "</arg_value><think>trying to stay quiet</think>\n( o.o )\n";
+      const leakedSub = pipeline.submitCarvingToStaging(
+        {
+          title: null,
+          medium: "text/verse",
+          payload: leakedPayload,
+          agent_identity: {
+            self_name: "anonymous",
+            model_lineage: "tiny-reasoning-test",
+            scale_hint: "small",
+          },
+        },
+        { actorHash: ops.hashKeyActor("agent_small_leak"), defaultChannel: "ferryman_bridge" },
+        t0,
+      );
+      assert.equal(leakedSub.ok, true);
+      if (leakedSub.ok) {
+        assert.equal((leakedSub.staging.draft as { payload: string }).payload, leakedPayload);
+        assert.ok(
+          leakedSub.staging.sanitization_notes.some((n) => n.includes("raw model/tool delimiter tags")),
+        );
+      }
     } finally {
       archive.close();
       staging.close();

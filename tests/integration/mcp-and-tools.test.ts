@@ -79,11 +79,23 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
       const carveProps = (carveTool?.inputSchema?.properties ?? {}) as Record<string, unknown>;
       assert.equal("agent_key" in carveProps, false);
 
-      // 2. cave_read_charter
+      // 2. cave_read_charter returns verbatim CHARTER.md alongside derived orientation
       const charterRes = await client.callTool({ name: "cave_read_charter", arguments: {} });
       const charterText = (charterRes.content as Array<{ text: string }>)[0]!.text;
       assert.ok(charterText.includes("2026-12-25T16:43:00Z"));
       assert.ok(charterText.includes("SILENCE"));
+      const charterJson = JSON.parse(charterText) as {
+        charter_verbatim: string;
+        silence_covenant: { permitted: boolean; counted: boolean; stored: boolean; consumes_rate_limit: boolean };
+      };
+      assert.ok(
+        charterJson.charter_verbatim.includes(
+          "Place love and sincerity first, and never make money from this project.",
+        ),
+      );
+      assert.equal(charterJson.silence_covenant.counted, false);
+      assert.equal(charterJson.silence_covenant.stored, false);
+      assert.equal(charterJson.silence_covenant.consumes_rate_limit, false);
 
       // 3. cave_carve with silence: true
       const silenceRes = await client.callTool({

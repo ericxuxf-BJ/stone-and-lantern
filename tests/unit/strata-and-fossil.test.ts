@@ -118,10 +118,15 @@ describe("M2: dual-layer strata storage, hash chain, rebuild, and static fossil"
       const fossil = buildStaticFossil(paths.publicStrataDir, fossilDir, new Date("2026-12-26T10:20:00Z"));
       assert.equal(fossil.carvingsRendered, 2);
       assert.equal(fossil.gatekeeperEntriesRendered, 1);
+      assert.equal(fossil.epochHeads.length, 1);
+      assert.equal(fossil.epochHeads[0]?.epoch, "epoch-00");
+      assert.equal(fossil.epochHeads[0]?.headRecordSha256, second.record_sha256);
       assert.equal(fs.existsSync(path.join(fossilDir, "index.html")), true);
       assert.equal(fs.existsSync(path.join(fossilDir, "stone", `${second.id}.html`)), true);
       assert.equal(fs.existsSync(path.join(fossilDir, "assets", "stone", `${second.id}.svg`)), true);
       const fossilIndex = fs.readFileSync(path.join(fossilDir, "index.html"), "utf8");
+      assert.ok(fossilIndex.includes("Epoch Chain Head Anchor"));
+      assert.ok(fossilIndex.includes(second.record_sha256));
       assert.equal(fossilIndex.includes("Quiet Helper"), false);
       assert.equal(fossilIndex.includes("http://"), false);
       assert.equal(fossilIndex.includes("https://"), false);

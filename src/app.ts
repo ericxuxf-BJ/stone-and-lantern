@@ -70,6 +70,7 @@ export function createStoneAndLanternApp(
     innerRead,
     ops,
     pipeline,
+    repoRoot,
   });
 
   const apiRouter = buildApiRouter({

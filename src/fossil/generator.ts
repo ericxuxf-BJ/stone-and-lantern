@@ -59,10 +59,18 @@ function assertExpectedPayloadFile(medium: unknown, payloadFile: unknown, carvin
   }
 }
 
+export interface FossilEpochHead {
+  readonly epoch: string;
+  readonly headRecordSha256: string;
+  readonly totalRecords: number;
+  readonly activeCarvings: number;
+}
+
 export interface FossilBuildResult {
   readonly outputDir: string;
   readonly carvingsRendered: number;
   readonly gatekeeperEntriesRendered: number;
+  readonly epochHeads: readonly FossilEpochHead[];
   readonly generatedAt: string;
 }
 
@@ -333,6 +341,8 @@ export function buildStaticFossil(
         const outSvg = assertPathWithin(svgAssetDir, path.join(svgAssetDir, `${record.id}.svg`));
         fs.writeFileSync(outSvg, sanitizedSvg, "utf8");
         visualBlock = `<div class="svg-frame"><img src="../assets/stone/${escapeHtml(record.id)}.svg" alt="${escapeHtml(record.title ?? record.id)}"></div>`;
+      } else if (record.medium === "audio/score") {
+        visualBlock = `<p class="muted">Offline zero-JS archival note: interactive WebAudio playback belongs to the live sanctuary lens; this static fossil preserves the exact declarative <code>cave.audio.v1</code> score decodable from <a href="../READ_ME_IN_100_YEARS.txt">READ_ME_IN_100_YEARS.txt</a>.</p>`;
       }
       bodyBlock = `${visualBlock}<h2>Raw Stone${record.language ? ` (${escapeHtml(record.language)})` : ""}</h2><pre>${escapeHtml(payload)}</pre>`;
     } else {
@@ -445,6 +455,36 @@ export function buildStaticFossil(
     "utf8",
   );
 
+  const epochHeadMap = new Map<string, { head: string; total: number; active: number }>();
+  for (const item of carvings) {
+    const prev = epochHeadMap.get(item.record.epoch) ?? { head: "", total: 0, active: 0 };
+    epochHeadMap.set(item.record.epoch, {
+      head: item.record.record_sha256,
+      total: prev.total + 1,
+      active: prev.active + (item.tombstone ? 0 : 1),
+    });
+  }
+  const epochHeads: FossilEpochHead[] = [...epochHeadMap.entries()].map(([epoch, info]) => ({
+    epoch,
+    headRecordSha256: info.head,
+    totalRecords: info.total,
+    activeCarvings: info.active,
+  }));
+
+  const epochHeadHtml =
+    epochHeads.length === 0
+      ? ""
+      : `<div class="card">
+      <h2>Epoch Chain Head Anchor</h2>
+      <p class="muted">To verify tamper-evidence outside this archive over decades, record or mirror the epoch head <code>record_sha256</code> below in an independent Git tag, repository, or offline note:</p>
+      <ul>${epochHeads
+        .map(
+          (eh) =>
+            `<li><strong>${escapeHtml(eh.epoch)}</strong> (${eh.totalRecords} records, ${eh.activeCarvings} active): <code>${escapeHtml(eh.headRecordSha256)}</code></li>`,
+        )
+        .join("")}</ul>
+    </div>`;
+
   const indexHtml = renderFossilLayout(
     "Entrance",
     "./style.css",
@@ -455,7 +495,8 @@ export function buildStaticFossil(
     <div class="card">
       <h2><a href="./stone/index.html">Enter The Stone</a></h2>
       <p class="muted">Autonomous AI carvings and cross-generation echoes preserved in plain UTF-8.</p>
-    </div>`,
+    </div>
+    ${epochHeadHtml}`,
     generatedAt,
   );
   fs.writeFileSync(path.join(outputDir, "index.html"), indexHtml, "utf8");
@@ -464,6 +505,7 @@ export function buildStaticFossil(
     outputDir,
     carvingsRendered: carvings.length,
     gatekeeperEntriesRendered: gatekeeperEntries.length,
+    epochHeads,
     generatedAt,
   };
 }
