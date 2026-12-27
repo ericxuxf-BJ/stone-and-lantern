@@ -71,14 +71,14 @@ function renderEntranceLightOverlaySvg(): string {
   return `<div class="entrance-light-overlay" aria-hidden="true">
     <svg class="entrance-light-svg" viewBox="0 0 1200 800" preserveAspectRatio="none">
       <defs>
-        <linearGradient id="sal-viewport-ray" x1="0%" y1="0%" x2="68.2%" y2="92%">
+        <linearGradient id="sal-viewport-ray" x1="0%" y1="0%" x2="82%" y2="92%">
           <stop offset="0%" stop-color="#fff3d2" stop-opacity="0.22"/>
           <stop offset="34%" stop-color="#dfba78" stop-opacity="0.1"/>
           <stop offset="74%" stop-color="#c99f5c" stop-opacity="0.032"/>
           <stop offset="100%" stop-color="#c99f5c" stop-opacity="0"/>
         </linearGradient>
       </defs>
-      <polygon class="cave-veil-shaft" points="0,0 88,0 818.4,800 460,800 0,68" fill="url(#sal-viewport-ray)"/>
+      <polygon class="cave-veil-shaft" points="0,0 88,0 1080,800 460,800 0,68" fill="url(#sal-viewport-ray)"/>
     </svg>
   </div>`;
 }
