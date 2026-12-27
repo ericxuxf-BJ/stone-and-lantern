@@ -70,36 +70,37 @@ export const CHARTER_JSONLD_CAPSULE = JSON.stringify({
 });
 
 /**
- * B1-v3 — Symmetrical Stone Vault & Oblique Entering Light (Wave-Particle Symbolism, < 1.1 KB SVG).
+ * B1-v4 — Symmetrical Stone Vault & Continuous Wide Oblique Light (Wave-Particle Symbolism, < 1.1 KB SVG).
  * Symmetrical outer/inner basalt arches + 3-layer sedimentary strata base +
- * oblique ~30-deg light ray slicing across stillness + off-center wave-particle focal core.
+ * wide ~40-deg oblique light beam entering from upper-left and passing continuously
+ * through the arch to the lower-right ("light never stops"), illuminating a wave-particle core.
  */
 export const SANCTUARY_MARK_SVG = [
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">',
   "  <defs>",
-  '    <linearGradient id="m-ray" x1="28%" y1="16%" x2="72%" y2="86%">',
-  '      <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.42"/>',
-  '      <stop offset="52%" stop-color="#d8b679" stop-opacity="0.18"/>',
-  '      <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>',
+  '    <linearGradient id="m-ray" x1="4%" y1="6%" x2="94%" y2="94%">',
+  '      <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.34"/>',
+  '      <stop offset="48%" stop-color="#d8b679" stop-opacity="0.18"/>',
+  '      <stop offset="86%" stop-color="#d3b683" stop-opacity="0.09"/>',
+  '      <stop offset="100%" stop-color="#d3b683" stop-opacity="0.02"/>',
   "    </linearGradient>",
   '    <radialGradient id="m-aura" cx="50%" cy="50%" r="50%">',
-  '      <stop offset="0%" stop-color="#fff6dc" stop-opacity="0.68"/>',
-  '      <stop offset="48%" stop-color="#d3b683" stop-opacity="0.24"/>',
+  '      <stop offset="0%" stop-color="#fff6dc" stop-opacity="0.62"/>',
+  '      <stop offset="50%" stop-color="#d3b683" stop-opacity="0.2"/>',
   '      <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>',
   "    </radialGradient>",
   "  </defs>",
   '  <rect width="96" height="96" fill="#111315"/>',
-  '  <polygon points="25,24 33,18 71,78 50,78" fill="url(#m-ray)"/>',
+  '  <polygon points="0,12 18,0 96,62 66,96 0,36" fill="url(#m-ray)"/>',
   '  <path fill="none" stroke="#e4e0d8" stroke-width="2.6" stroke-linecap="round" d="M 16 78 L 16 46 A 32 32 0 0 1 80 46 L 80 78"/>',
   '  <path fill="none" stroke="#7d7870" stroke-width="1.3" stroke-linecap="round" d="M 26 78 L 26 47 A 22 22 0 0 1 70 47 L 70 78"/>',
   '  <line stroke="#e4e0d8" stroke-width="2.3" stroke-linecap="round" x1="10" y1="78" x2="86" y2="78"/>',
   '  <line stroke="#7a746a" stroke-width="1.2" stroke-linecap="round" x1="20" y1="84" x2="76" y2="84"/>',
   '  <line stroke="#555049" stroke-width="1.0" stroke-linecap="round" x1="34" y1="89" x2="62" y2="89"/>',
-  '  <circle cx="51" cy="53" r="15" fill="url(#m-aura)"/>',
-  '  <circle cx="51" cy="53" r="13.5" fill="none" stroke="#d3b683" stroke-width="0.75" opacity="0.28"/>',
-  '  <circle cx="51" cy="53" r="8.4" fill="none" stroke="#d3b683" stroke-width="1.05" opacity="0.65"/>',
-  '  <circle cx="51" cy="53" r="3.1" fill="#fff6dc"/>',
-  '  <circle cx="29" cy="21" r="1.4" fill="#f7e2b2" opacity="0.9"/>',
+  '  <circle cx="50" cy="52" r="14.5" fill="url(#m-aura)"/>',
+  '  <circle cx="50" cy="52" r="13.2" fill="none" stroke="#d3b683" stroke-width="0.75" opacity="0.28"/>',
+  '  <circle cx="50" cy="52" r="8.2" fill="none" stroke="#d3b683" stroke-width="1.05" opacity="0.62"/>',
+  '  <circle cx="50" cy="52" r="2.9" fill="#fff6dc"/>',
   "</svg>",
   "",
 ].join("\n");

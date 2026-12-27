@@ -74,8 +74,39 @@ body[data-hall="inner-cave"] .meta-line {
   color: var(--cool-muted);
 }
 
+.entrance-light-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.entrance-light-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.cave-veil-shaft {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 0% 0%;
+  animation: caveObliqueShaft 4.2s cubic-bezier(0.14, 0.72, 0.22, 1) 0.2s 1 both;
+}
+
+@keyframes caveObliqueShaft {
+  0% { opacity: 0; transform: scale(0.04, 0.04); }
+  45% { opacity: 0.92; transform: scale(0.76, 0.76); }
+  82% { opacity: 1; transform: scale(1, 1); }
+  100% { opacity: 0.84; transform: scale(1, 1); }
+}
+
 .shell {
   position: relative;
+  z-index: 1;
   max-width: 48rem;
   margin: 0 auto;
   padding: 2rem 1.4rem 4.5rem;
@@ -106,45 +137,6 @@ body[data-hall="inner-cave"] .meta-line {
   fill: none;
   stroke: var(--veil-stroke);
   stroke-width: 0.95;
-}
-
-.cave-veil-shaft {
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: 0% 0%;
-  animation: caveObliqueShaft 3.8s cubic-bezier(0.16, 0.72, 0.24, 1) 0.25s 1 both;
-}
-
-.cave-veil-oculus {
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: caveOculusWake 2.4s ease-out 0.1s 1 both;
-}
-
-.cave-veil-pool {
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: cavePoolSettle 3.6s ease-out 1.15s 1 both;
-}
-
-@keyframes caveOculusWake {
-  0% { opacity: 0; transform: scale(0.3); }
-  45% { opacity: 0.96; transform: scale(1.12); }
-  100% { opacity: 0.85; transform: scale(1); }
-}
-
-@keyframes caveObliqueShaft {
-  0% { opacity: 0; transform: scale(0.08, 0.08); }
-  38% { opacity: 0.88; transform: scale(0.68, 0.68); }
-  78% { opacity: 0.94; transform: scale(1, 1); }
-  100% { opacity: 0.76; transform: scale(1, 1); }
-}
-
-@keyframes cavePoolSettle {
-  0% { opacity: 0; transform: scale(0.55); }
-  100% { opacity: 0.82; transform: scale(1); }
 }
 
 .cave-veil-body {
@@ -654,8 +646,6 @@ pre.raw-stone {
 
 @media (prefers-reduced-motion: reduce) {
   .cave-veil-shaft,
-  .cave-veil-oculus,
-  .cave-veil-pool,
   .lantern-alcove.is-lit .k-taper,
   .lantern-alcove.is-lit .k-flame-outer,
   .lantern-alcove.is-lit .k-flame-core,
@@ -721,10 +711,23 @@ pre.raw-stone {
 }
 
 .threshold-banner {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 2px solid var(--accent-soft);
-  padding: 0.72rem 1.05rem;
+  border: 0 solid var(--border);
+  border-left: 0 solid var(--accent-soft);
+  padding: 0 1.15rem;
+  margin: 0;
+  transition: max-height 0.75s ease, opacity 0.75s ease, padding 0.65s ease, margin 0.65s ease, border-width 0.4s ease;
+}
+
+.threshold-banner.is-open {
+  max-height: 18rem;
+  opacity: 1;
+  border-width: 1px;
+  border-left-width: 2px;
+  padding: 0.85rem 1.15rem 0.95rem;
   margin: 0 0 1.8rem;
 }
 
@@ -733,11 +736,12 @@ pre.raw-stone {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem 1rem;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.65rem;
 }
 
 .threshold-banner-label {
-  font-size: 0.88rem;
+  font-size: 0.84rem;
   color: var(--muted);
 }
 
@@ -747,23 +751,10 @@ pre.raw-stone {
   gap: 0.65rem;
 }
 
-.threshold-banner-body {
-  max-height: 0;
-  opacity: 0;
-  overflow: hidden;
-  transition: max-height 0.65s ease, opacity 0.65s ease, margin-top 0.5s ease;
-}
-
-.threshold-banner.is-open .threshold-banner-body {
-  max-height: 18rem;
-  opacity: 1;
-  margin-top: 0.85rem;
-}
-
 .voiceprint-canvas {
   display: block;
   width: 100%;
-  height: 118px;
+  height: 112px;
   background: #090a0c;
   border: 1px solid var(--border);
 }
@@ -780,7 +771,18 @@ pre.raw-stone {
 .voiceprint-meaning {
   font-size: 0.84rem;
   color: var(--muted);
-  margin: 0.55rem 0 0;
+  margin: 0.5rem 0 0;
+}
+
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  cursor: pointer;
 }
 
 .colophon-note {
@@ -1044,29 +1046,21 @@ export const LENS_JS = `(function () {
   })();
 
   // 4. Single Signature Audio + Live FFT Voiceprint (A1-v2: Distant Signal -> Stone Cave Silence).
-  // Expands calmly as a top threshold banner on click; zero autoplay, zero external audio files.
+  // Hidden at rest on Entrance (/); unfolds gently at the top on the visitor's first
+  // non-navigating click (once per tab session, zero cookies) or via explicit replay trigger.
   (function initThresholdVoiceprint() {
-    var triggerBtn = document.getElementById("threshold-voiceprint-btn") || document.getElementById("receipt-resonance-btn");
-    if (!triggerBtn) return;
-
     var banner = document.getElementById("threshold-banner");
+    var replayBtn = document.getElementById("threshold-voiceprint-btn") || document.getElementById("receipt-resonance-btn");
+    if (!banner && !replayBtn) return;
+
     var closeBtn = document.getElementById("threshold-banner-close");
     var canvas = document.getElementById("threshold-voiceprint");
     var statusEl = document.getElementById("threshold-voiceprint-status");
     var vpCtx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
     var activeCtx = null;
     var activeTimer = null;
+    var foldTimer = null;
     var specRaf = null;
-
-    if (closeBtn && banner) {
-      closeBtn.addEventListener("click", function () {
-        stopVoiceprint();
-        banner.classList.remove("is-open");
-        triggerBtn.setAttribute("aria-expanded", "false");
-        closeBtn.classList.add("hidden");
-        if (statusEl) statusEl.textContent = "Silent (0.0)";
-      });
-    }
 
     function clearCanvas() {
       if (!vpCtx || !canvas) return;
@@ -1099,6 +1093,10 @@ export const LENS_JS = `(function () {
         window.clearTimeout(activeTimer);
         activeTimer = null;
       }
+      if (foldTimer !== null) {
+        window.clearTimeout(foldTimer);
+        foldTimer = null;
+      }
       if (activeCtx) {
         var c = activeCtx;
         activeCtx = null;
@@ -1124,15 +1122,28 @@ export const LENS_JS = `(function () {
       return buf;
     }
 
+    function foldBannerQuietly() {
+      stopVoiceprint();
+      if (banner) {
+        banner.classList.remove("is-open");
+        banner.setAttribute("aria-hidden", "true");
+      }
+      if (statusEl) statusEl.textContent = "Silent (0.0)";
+    }
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        foldBannerQuietly();
+      });
+    }
+
     clearCanvas();
 
-    triggerBtn.addEventListener("click", function () {
+    function awakenResonance(autoFoldAfter) {
       if (banner) {
         banner.classList.add("is-open");
-        triggerBtn.setAttribute("aria-expanded", "true");
-      }
-      if (closeBtn) {
-        closeBtn.classList.remove("hidden");
+        banner.setAttribute("aria-hidden", "false");
       }
       var AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
@@ -1279,13 +1290,49 @@ export const LENS_JS = `(function () {
           if (activeCtx === ctx) {
             stopVoiceprint();
             if (statusEl) statusEl.textContent = "Endless silence resumed (0.0).";
+            if (autoFoldAfter && banner) {
+              foldTimer = window.setTimeout(function () {
+                banner.classList.remove("is-open");
+                banner.setAttribute("aria-hidden", "true");
+              }, 2600);
+            }
           }
         }, 5000);
       } catch (_) {
         stopVoiceprint();
         if (statusEl) statusEl.textContent = "Unable to synthesize threshold tone safely.";
       }
-    });
+    }
+
+    if (replayBtn) {
+      replayBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        try { window.sessionStorage.setItem("sal_threshold_heard", "1"); } catch (_) {}
+        awakenResonance(false);
+      });
+    }
+
+    // First-click quiet entrance awakening on "/" (once per tab session, zero link hijacking).
+    if (banner && document.body && document.body.getAttribute("data-hall") === "threshold") {
+      var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var alreadyHeard = false;
+      try { alreadyHeard = window.sessionStorage.getItem("sal_threshold_heard") === "1"; } catch (_) {}
+
+      if (!reducedMotion && !alreadyHeard) {
+        var onFirstClick = function (e) {
+          var target = e.target;
+          if (target && typeof target.closest === "function") {
+            if (target.closest("a[href]") || target.closest("#threshold-banner-close") || target.closest("#threshold-voiceprint-btn")) {
+              return;
+            }
+          }
+          document.removeEventListener("click", onFirstClick);
+          try { window.sessionStorage.setItem("sal_threshold_heard", "1"); } catch (_) {}
+          awakenResonance(true);
+        };
+        document.addEventListener("click", onFirstClick);
+      }
+    }
   })();
 
   // 5. Optional 1.2s Breath-Hold Enhancement on /lanterns/light (zero-JS & keyboard fallback preserved).

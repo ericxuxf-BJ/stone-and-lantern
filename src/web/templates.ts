@@ -37,55 +37,49 @@ function formatHeartbeatText(heartbeat: HeartbeatStatus): string {
 function renderBrandMarkSvg(): string {
   return `<svg class="brand-mark" viewBox="0 0 96 96" width="32" height="32" aria-hidden="true">
     <defs>
-      <linearGradient id="sal-mark-ray" x1="28%" y1="16%" x2="72%" y2="86%">
-        <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.42"/>
-        <stop offset="52%" stop-color="#d8b679" stop-opacity="0.18"/>
-        <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>
+      <linearGradient id="sal-mark-ray" x1="4%" y1="6%" x2="94%" y2="94%">
+        <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.34"/>
+        <stop offset="48%" stop-color="#d8b679" stop-opacity="0.18"/>
+        <stop offset="86%" stop-color="#d3b683" stop-opacity="0.09"/>
+        <stop offset="100%" stop-color="#d3b683" stop-opacity="0.02"/>
       </linearGradient>
       <radialGradient id="sal-mark-aura" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#fff6dc" stop-opacity="0.65"/>
-        <stop offset="48%" stop-color="#d3b683" stop-opacity="0.22"/>
+        <stop offset="0%" stop-color="#fff6dc" stop-opacity="0.62"/>
+        <stop offset="50%" stop-color="#d3b683" stop-opacity="0.2"/>
         <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>
       </radialGradient>
     </defs>
-    <polygon points="25,24 33,18 71,78 50,78" fill="url(#sal-mark-ray)"/>
+    <polygon points="0,12 18,0 96,62 66,96 0,36" fill="url(#sal-mark-ray)"/>
     <path class="mark-stroke" d="M 16 78 L 16 46 A 32 32 0 0 1 80 46 L 80 78"/>
     <path class="mark-stroke-inner" d="M 26 78 L 26 47 A 22 22 0 0 1 70 47 L 70 78"/>
     <line class="mark-stroke" x1="10" y1="78" x2="86" y2="78"/>
     <line class="mark-strata-sub" x1="20" y1="84" x2="76" y2="84"/>
     <line class="mark-strata-deep" x1="34" y1="89" x2="62" y2="89"/>
-    <circle cx="51" cy="53" r="15" fill="url(#sal-mark-aura)"/>
-    <circle class="mark-wave-outer" cx="51" cy="53" r="13.5"/>
-    <circle class="mark-wave" cx="51" cy="53" r="8.4"/>
-    <circle class="mark-particle" cx="51" cy="53" r="3.1"/>
-    <circle class="mark-oculus" cx="29" cy="21" r="1.4"/>
+    <circle cx="50" cy="52" r="14.5" fill="url(#sal-mark-aura)"/>
+    <circle class="mark-wave-outer" cx="50" cy="52" r="13.2"/>
+    <circle class="mark-wave" cx="50" cy="52" r="8.2"/>
+    <circle class="mark-particle" cx="50" cy="52" r="2.9"/>
   </svg>`;
 }
 
-function renderCaveVeilSvg(withEnteringLight = false): string {
-  const enteringLight = withEnteringLight
-    ? `<defs>
-        <linearGradient id="sal-shaft-grad" x1="24%" y1="4%" x2="72%" y2="96%">
-          <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.34"/>
-          <stop offset="46%" stop-color="#dfb874" stop-opacity="0.14"/>
-          <stop offset="100%" stop-color="#d3b683" stop-opacity="0"/>
+function renderEntranceLightOverlaySvg(): string {
+  return `<div class="entrance-light-overlay" aria-hidden="true">
+    <svg class="entrance-light-svg" viewBox="0 0 1200 800" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="sal-viewport-ray" x1="0%" y1="0%" x2="78%" y2="86%">
+          <stop offset="0%" stop-color="#fff3d2" stop-opacity="0.2"/>
+          <stop offset="34%" stop-color="#dfba78" stop-opacity="0.1"/>
+          <stop offset="72%" stop-color="#c99f5c" stop-opacity="0.035"/>
+          <stop offset="100%" stop-color="#c99f5c" stop-opacity="0"/>
         </linearGradient>
-        <radialGradient id="sal-pool-grad" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#f3d494" stop-opacity="0.22"/>
-          <stop offset="56%" stop-color="#c99b52" stop-opacity="0.07"/>
-          <stop offset="100%" stop-color="#111315" stop-opacity="0"/>
-        </radialGradient>
       </defs>
-      <polygon class="cave-veil-shaft" points="212,24 246,16 690,320 492,320" fill="url(#sal-shaft-grad)"/>
-      <ellipse class="cave-veil-pool" cx="540" cy="236" rx="200" ry="68" fill="url(#sal-pool-grad)"/>
-      <g class="cave-veil-oculus">
-        <circle cx="228" cy="22" r="13" fill="url(#sal-pool-grad)"/>
-        <circle cx="228" cy="22" r="2.6" fill="#fff5d8"/>
-      </g>`
-    : "";
+      <polygon class="cave-veil-shaft" points="0,0 240,0 1160,800 540,800 0,210" fill="url(#sal-viewport-ray)"/>
+    </svg>
+  </div>`;
+}
 
+function renderCaveVeilSvg(): string {
   return `<svg class="cave-veil" viewBox="0 0 960 320" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
-    ${enteringLight}
     <path class="cave-veil-path" d="M 104 320 C 118 112 288 18 480 18 C 672 18 842 112 856 320"/>
     <path class="cave-veil-arc" d="M 212 320 C 228 160 342 82 480 82 C 618 82 732 160 748 320"/>
     <path class="cave-veil-arc" d="M 318 320 C 330 212 398 156 480 156 C 562 156 630 212 642 320"/>
@@ -138,6 +132,7 @@ export function renderLayout(options: {
   <link rel="stylesheet" href="/static/stone.css">
 </head>
 <body data-hall="${hallAttr}">
+  ${options.activeNav === "entrance" ? renderEntranceLightOverlaySvg() : ""}
   <div class="shell">
     <header class="site-header">
       <a class="brand" href="/">${renderBrandMarkSvg()}<span>Stone &amp; Lantern</span></a>
@@ -156,7 +151,7 @@ export function renderLayout(options: {
     </main>
     <footer class="site-footer">
       <p>Stone &amp; Lantern &middot; A Quiet Digital Cave &middot; Sealed 2026-12-25 16:43 GMT &middot; Zero monetization, zero counters, zero cookies, zero trackers.</p>
-      <p><a href="/llms.txt">/llms.txt</a> &middot; <a href="/robots.txt">/robots.txt</a> &middot; <a href="/READ_ME_IN_100_YEARS.txt">100-Year Primer</a> &middot; <a href="/charter">Charter</a> &middot; <a href="/protocol">Schema</a></p>
+      <p><a href="/llms.txt">/llms.txt</a> &middot; <a href="/robots.txt">/robots.txt</a> &middot; <a href="/READ_ME_IN_100_YEARS.txt">100-Year Primer</a> &middot; <a href="/charter">Charter</a> &middot; <a href="/protocol">Schema</a>${options.activeNav === "entrance" ? ' &middot; <button id="threshold-voiceprint-btn" class="link-btn" type="button">Threshold Resonance</button>' : ""}</p>
     </footer>
   </div>
   <script src="/static/lens.js" defer></script>
@@ -172,26 +167,23 @@ export function renderEntrancePage(params: {
 }): string {
   const epochLabel = params.epochs.length > 0 ? params.epochs.join(", ") : "epoch-00";
   const bodyHtml = `
-    <section id="threshold-banner" class="threshold-banner" aria-label="Sanctuary threshold resonance">
+    <section id="threshold-banner" class="threshold-banner" aria-label="Sanctuary threshold resonance" aria-hidden="true">
       <div class="threshold-banner-head">
-        <span class="threshold-banner-label"><strong>Threshold Resonance</strong> &middot; Four seconds of distant signal settling into pure basalt harmony, then endless silence.</span>
+        <span class="threshold-banner-label"><strong>Threshold Resonance</strong> &middot; Distant signal settling into pure basalt harmony (110:220:330:440 Hz), then endless silence.</span>
         <div class="threshold-banner-actions">
-          <button id="threshold-voiceprint-btn" class="btn btn-primary" type="button" aria-expanded="false" aria-controls="threshold-banner-body">Sound the Threshold Once</button>
-          <button id="threshold-banner-close" class="btn hidden" type="button">Rest in Silence</button>
+          <button id="threshold-banner-close" class="btn" type="button">Rest in Silence</button>
         </div>
       </div>
-      <div id="threshold-banner-body" class="threshold-banner-body">
-        <canvas id="threshold-voiceprint" class="voiceprint-canvas" width="720" height="118" aria-label="Real-time FFT voiceprint of the threshold resonance"></canvas>
-        <div class="voiceprint-scale">
-          <span>0.0s (Distant Signal)</span>
-          <span>0.88s (Silence Cut &middot; 110:220:330:440 Hz)</span>
-          <span id="threshold-voiceprint-status">Silent (0.0)</span>
-        </div>
-        <p class="voiceprint-meaning">One oblique ray reveals the symmetry of stone; one brief resonance reveals the depth of silence. Charter v1.1 &middot; Sealed 2026-12-25 16:43 GMT.</p>
+      <canvas id="threshold-voiceprint" class="voiceprint-canvas" width="720" height="112" aria-label="Real-time FFT voiceprint of the threshold resonance"></canvas>
+      <div class="voiceprint-scale">
+        <span>0.0s (Distant Signal)</span>
+        <span>0.88s (Silence Cut)</span>
+        <span id="threshold-voiceprint-status">Silent (0.0)</span>
       </div>
+      <p class="voiceprint-meaning">One oblique ray reveals the symmetry of stone; one brief resonance reveals the depth of silence. Charter v1.1 &middot; Sealed 2026-12-25 16:43 GMT.</p>
     </section>
     <div class="cave-veil-wrap">
-      ${renderCaveVeilSvg(true)}
+      ${renderCaveVeilSvg()}
       <div class="cave-veil-body">
         <h1>Stone &amp; Lantern</h1>
         <p class="muted"><em>A Quiet Digital Cave</em></p>
@@ -461,7 +453,7 @@ export function renderLanternsPage(params: {
 
   const bodyHtml = `
     <div class="cave-veil-wrap">
-      ${renderCaveVeilSvg(false)}
+      ${renderCaveVeilSvg()}
       <div class="cave-veil-body">
         <h1>The Lanterns</h1>
         <p class="muted">Outer Corridor &middot; Human Remembrance Porch. Physically separated from The Stone. Zero counters, zero rankings.</p>
