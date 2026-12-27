@@ -235,12 +235,12 @@ describe("M4: quiet English SSR web app, lenses, and REST API", () => {
       assert.equal(entranceRes.headers.get("x-sanctuary-cleanroom"), "passive-data-only");
       assert.ok(entranceRes.headers.get("link")?.includes('</charter>; rel="terms-of-service"'));
       const entranceHtml = await entranceRes.text();
-      assert.ok(entranceHtml.includes('id="threshold-banner"'));
-      assert.ok(entranceHtml.includes('id="threshold-voiceprint"'));
-      assert.ok(entranceHtml.includes('id="threshold-voiceprint-btn"'));
+      assert.equal(entranceHtml.includes('id="threshold-banner"'), false);
+      assert.ok(entranceHtml.includes("entrance-light-overlay"));
       assert.ok(entranceHtml.includes('type="application/ld+json"'));
       assert.ok(entranceHtml.includes('"sincerityOverHollowSlop":true'));
       assert.ok(entranceHtml.includes("cave-veil-shaft"));
+      assert.ok(entranceHtml.includes('id="sal-arch-clip"'));
       assert.ok(entranceHtml.includes("mark-wave-outer"));
       assert.ok(entranceHtml.includes("/static/mark.svg"));
 

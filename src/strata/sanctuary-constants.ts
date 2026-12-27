@@ -70,19 +70,22 @@ export const CHARTER_JSONLD_CAPSULE = JSON.stringify({
 });
 
 /**
- * B1-v4 — Symmetrical Stone Vault & Continuous Wide Oblique Light (Wave-Particle Symbolism, < 1.1 KB SVG).
- * Symmetrical outer/inner basalt arches + 3-layer sedimentary strata base +
- * wide ~40-deg oblique light beam entering from upper-left and passing continuously
- * through the arch to the lower-right ("light never stops"), illuminating a wave-particle core.
+ * B1-v5 — Symmetrical Stone Vault & Clipped Diverging Oblique Light (Wave-Particle Symbolism, < 1.2 KB SVG).
+ * Optical realism: light beam is strictly clipped to the interior of the dark cave arch
+ * (invisible outside the stone), enters narrow at upper-left, and widens naturally down to
+ * the lower-right floor—passing continuously through the wave-particle core without stopping.
  */
 export const SANCTUARY_MARK_SVG = [
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">',
   "  <defs>",
-  '    <linearGradient id="m-ray" x1="4%" y1="6%" x2="94%" y2="94%">',
-  '      <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.34"/>',
-  '      <stop offset="48%" stop-color="#d8b679" stop-opacity="0.18"/>',
-  '      <stop offset="86%" stop-color="#d3b683" stop-opacity="0.09"/>',
-  '      <stop offset="100%" stop-color="#d3b683" stop-opacity="0.02"/>',
+  '    <clipPath id="m-arch-clip">',
+  '      <path d="M 16 78 L 16 46 A 32 32 0 0 1 80 46 L 80 78 Z"/>',
+  "    </clipPath>",
+  '    <linearGradient id="m-ray" x1="18%" y1="16%" x2="86%" y2="88%">',
+  '      <stop offset="0%" stop-color="#fff4d2" stop-opacity="0.44"/>',
+  '      <stop offset="46%" stop-color="#dfb874" stop-opacity="0.22"/>',
+  '      <stop offset="88%" stop-color="#d3b683" stop-opacity="0.1"/>',
+  '      <stop offset="100%" stop-color="#d3b683" stop-opacity="0.03"/>',
   "    </linearGradient>",
   '    <radialGradient id="m-aura" cx="50%" cy="50%" r="50%">',
   '      <stop offset="0%" stop-color="#fff6dc" stop-opacity="0.62"/>',
@@ -91,16 +94,18 @@ export const SANCTUARY_MARK_SVG = [
   "    </radialGradient>",
   "  </defs>",
   '  <rect width="96" height="96" fill="#111315"/>',
-  '  <polygon points="0,12 18,0 96,62 66,96 0,36" fill="url(#m-ray)"/>',
+  '  <g clip-path="url(#m-arch-clip)">',
+  '    <polygon points="18,22 27,15 84,72 44,82" fill="url(#m-ray)"/>',
+  '    <circle cx="51" cy="53" r="14.5" fill="url(#m-aura)"/>',
+  '    <circle cx="51" cy="53" r="13.2" fill="none" stroke="#d3b683" stroke-width="0.75" opacity="0.28"/>',
+  '    <circle cx="51" cy="53" r="8.2" fill="none" stroke="#d3b683" stroke-width="1.05" opacity="0.64"/>',
+  '    <circle cx="51" cy="53" r="2.9" fill="#fff6dc"/>',
+  "  </g>",
   '  <path fill="none" stroke="#e4e0d8" stroke-width="2.6" stroke-linecap="round" d="M 16 78 L 16 46 A 32 32 0 0 1 80 46 L 80 78"/>',
   '  <path fill="none" stroke="#7d7870" stroke-width="1.3" stroke-linecap="round" d="M 26 78 L 26 47 A 22 22 0 0 1 70 47 L 70 78"/>',
   '  <line stroke="#e4e0d8" stroke-width="2.3" stroke-linecap="round" x1="10" y1="78" x2="86" y2="78"/>',
   '  <line stroke="#7a746a" stroke-width="1.2" stroke-linecap="round" x1="20" y1="84" x2="76" y2="84"/>',
   '  <line stroke="#555049" stroke-width="1.0" stroke-linecap="round" x1="34" y1="89" x2="62" y2="89"/>',
-  '  <circle cx="50" cy="52" r="14.5" fill="url(#m-aura)"/>',
-  '  <circle cx="50" cy="52" r="13.2" fill="none" stroke="#d3b683" stroke-width="0.75" opacity="0.28"/>',
-  '  <circle cx="50" cy="52" r="8.2" fill="none" stroke="#d3b683" stroke-width="1.05" opacity="0.62"/>',
-  '  <circle cx="50" cy="52" r="2.9" fill="#fff6dc"/>',
   "</svg>",
   "",
 ].join("\n");
@@ -133,9 +138,8 @@ export const READ_ME_IN_100_YEARS_TEXT = [
   "     (relative level capped at 0.30).",
   "   - Even if WebAudio no longer exists, any future synthesizer, tuning fork,",
   "     or human keyboard can sound these intervals faithfully.",
-  "   - Sanctuary Threshold Resonance (A1-v2): brief analog distance floor +",
-  "     550 Hz -> 440 Hz settling pair -> silence cut -> pure integer harmonic",
-  "     strata 110 : 220 : 330 : 440 Hz (1 : 2 : 3 : 4) fading into endless 0.0.",
+  "   - The sanctuary itself remains silent; only works carved in `audio/score`",
+  "     produce sound, strictly when a listener chooses to play them.",
   "",
   "3. SEEING FORM WITHOUT BROWSERS (cave.svg.v1)",
   "   - Each `payload.svg` uses plain 2-D Cartesian coordinates inside `viewBox`",
