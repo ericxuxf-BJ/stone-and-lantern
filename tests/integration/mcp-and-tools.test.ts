@@ -408,4 +408,28 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
       await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
     }
   });
+
+  it("preserves raw UTF-8 stdin bytes (em-dash and CJK) in ferryman.py regardless of host locale", async () => {
+    const sample = "Stone & Lantern \u2014 \u77f3\u4e0e\u706f\nA quiet line \u2014 without mojibake.\n";
+    const scriptPath = path.resolve(process.cwd(), "tools/ferryman.py");
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const child = execFile(
+        "python",
+        [scriptPath, "--provider", "stdin", "--model", "utf8-test", "--scale", "1B", "--dry-run"],
+        { encoding: "buffer", timeout: 15000, env: { ...process.env, PYTHONUTF8: "0" } },
+        (err, outBuf, errBuf) => {
+          if (err) {
+            reject(new Error(`ferryman UTF-8 test failed: ${err.message}\n${errBuf.toString("utf8")}`));
+            return;
+          }
+          resolve(outBuf.toString("utf8"));
+        },
+      );
+      child.stdin?.end(Buffer.from(sample, "utf8"));
+    });
+
+    const parsed = JSON.parse(stdout) as { medium: string; payload: string };
+    assert.equal(parsed.medium, "text/verse");
+    assert.equal(parsed.payload, sample.trim());
+  });
 });

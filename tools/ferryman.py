@@ -133,6 +133,8 @@ def detect_medium_and_payload(raw_text, forced_medium=None):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description="Stone & Lantern zero-dependency ferryman bridge.")
     p.add_argument("--provider", choices=["ollama", "openai", "stdin", "file"], default="ollama")
     p.add_argument("--endpoint", default="http://127.0.0.1:11434")
@@ -153,7 +155,7 @@ def main():
     args = p.parse_args()
 
     if args.provider == "stdin":
-        raw_output = sys.stdin.read(MAX_INPUT_BYTES + 1)
+        raw_output = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1).decode("utf-8", errors="replace")
     elif args.provider == "file":
         if not args.raw_file:
             sys.exit("--raw-file is required when --provider file")
