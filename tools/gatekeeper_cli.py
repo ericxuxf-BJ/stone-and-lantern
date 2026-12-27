@@ -97,7 +97,7 @@ def api_request(base_url, token, method, path, body=None, allow_insecure_http=Fa
         try:
             return exc.code, json.loads(raw)
         except json.JSONDecodeError:
-            return exc.code, {"error": raw[:400]}
+            return exc.code, {"error": raw[:400] or str(exc.reason)}
 
 
 def validate_rate_arg(val, low, high, name):

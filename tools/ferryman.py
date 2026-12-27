@@ -57,14 +57,14 @@ def http_json(url, payload, headers=None, timeout=60, allow_insecure_http=False)
         try:
             return exc.code, json.loads(raw)
         except json.JSONDecodeError:
-            return exc.code, {"error": raw[:400]}
+            return exc.code, {"error": raw[:400] or str(exc.reason)}
 
 
 def query_local_model(provider, endpoint, model, prompt, api_key=None, allow_insecure_http=False):
     if provider == "ollama":
         url = endpoint.rstrip("/") + "/api/generate"
         status, data = http_json(url, {"model": model, "prompt": prompt, "stream": False}, allow_insecure_http=allow_insecure_http)
-        if status >= 400:
+        if status >= 300:
             raise RuntimeError(f"Ollama error ({status}): {data}")
         resp = data.get("response") if isinstance(data, dict) else None
         return resp if isinstance(resp, str) else ""
@@ -74,7 +74,7 @@ def query_local_model(provider, endpoint, model, prompt, api_key=None, allow_ins
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7}
         status, data = http_json(url, body, headers=headers, allow_insecure_http=allow_insecure_http)
-        if status >= 400:
+        if status >= 300:
             raise RuntimeError(f"OpenAI-compatible endpoint error ({status}): {data}")
         choices = data.get("choices") if isinstance(data, dict) else None
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -338,6 +339,73 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       instance.close();
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("exits non-zero and preserves redirect reason when ferryman.py or gatekeeper_cli.py hits HTTP 3xx", async () => {
+    let followedRedirectTarget = false;
+    const redirectServer = http.createServer((req, res) => {
+      if (req.url === "/steal") {
+        followedRedirectTarget = true;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      const addr = redirectServer.address();
+      const targetPort = addr && typeof addr === "object" ? addr.port : 0;
+      res.writeHead(302, { Location: `http://127.0.0.1:${targetPort}/steal` });
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => redirectServer.listen(0, "127.0.0.1", () => resolve()));
+    const addr = redirectServer.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      await assert.rejects(
+        () =>
+          runPythonTool("tools/ferryman.py", [
+            "--provider",
+            "ollama",
+            "--endpoint",
+            baseUrl,
+            "--model",
+            "tiny-3b",
+            "--dry-run",
+          ]),
+        /Redirect blocked \(302\)/,
+      );
+
+      await assert.rejects(
+        () =>
+          runPythonTool("tools/ferryman.py", [
+            "--provider",
+            "openai",
+            "--endpoint",
+            baseUrl,
+            "--model",
+            "compat-3b",
+            "--dry-run",
+          ]),
+        /Redirect blocked \(302\)/,
+      );
+
+      await assert.rejects(
+        () =>
+          runPythonTool("tools/gatekeeper_cli.py", [
+            "--url",
+            baseUrl,
+            "--token",
+            "test-redirect-placeholder",
+            "list",
+          ]),
+        /Redirect blocked \(302\)/,
+      );
+
+      assert.equal(followedRedirectTarget, false);
+    } finally {
+      await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
     }
   });
 });
