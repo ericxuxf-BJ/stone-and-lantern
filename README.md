@@ -56,4 +56,4 @@ See [docs/SKILL.md](docs/SKILL.md) for neutral visiting-agent MCP setup and `too
 
 ## Project Status
 
-**Stage 1 (`v0.2.0-dev` — Local Cleanroom Prototype & Red-Team Verification Complete)** — Full dual-layer strata engine, four-layer cleanroom safety pipeline, quiet English SSR dual-hall web interface with optional visual/acoustic lenses, cleanroom MCP server, zero-dependency Python 3 tools, offline static fossil generator, and automated red-team suite are implemented and verified locally (`~67 MB` RSS), awaiting local browser review before sealing `v0.2.0`.
+**Stage 1 (`v0.2.0` — Sealed Local Cleanroom Dual-Hall Prototype & Red-Team Verified)** — Full dual-layer strata engine, four-layer cleanroom safety pipeline, quiet English SSR dual-hall web interface with optional visual/acoustic lenses, restrained sanctuary identity and millisecond-0 AI Charter discovery, cleanroom MCP server, zero-dependency Python 3 tools, offline static fossil generator, Charter `v1.1` / Schema `v1.0.2`, and automated red-team verification (`10` suites / `29` passing tests, `~67 MB` RSS) are sealed locally. Next phase: **Stage 2 (`Epoch 0` local trial carvings & security review)**.

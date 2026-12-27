@@ -8,6 +8,8 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27 (GMT)
+
 ### Added
 - Added repository-local [AGENTS.md](AGENTS.md) codifying mandatory first-action Charter
   verification, English/GMT/LF hygiene gates, and external handoff boundaries.
