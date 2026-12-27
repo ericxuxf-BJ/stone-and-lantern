@@ -91,7 +91,7 @@ body[data-hall="inner-cave"] .meta-line {
   position: absolute;
   inset: 0 0 auto 0;
   width: 100%;
-  height: 20rem;
+  height: 22rem;
   pointer-events: none;
   z-index: 0;
 }
@@ -111,39 +111,40 @@ body[data-hall="inner-cave"] .meta-line {
 .cave-veil-shaft {
   opacity: 0;
   transform-box: fill-box;
-  transform-origin: 50% 0%;
-  animation: caveLightShaft 2.3s cubic-bezier(0.22, 0.78, 0.3, 1) 0.18s 1 both;
+  transform-origin: 0% 0%;
+  animation: caveObliqueShaft 3.8s cubic-bezier(0.16, 0.72, 0.24, 1) 0.25s 1 both;
 }
 
 .cave-veil-oculus {
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: caveOculusWake 1.6s ease-out 0.05s 1 both;
+  animation: caveOculusWake 2.4s ease-out 0.1s 1 both;
 }
 
 .cave-veil-pool {
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: cavePoolSettle 2.4s ease-out 0.45s 1 both;
+  animation: cavePoolSettle 3.6s ease-out 1.15s 1 both;
 }
 
 @keyframes caveOculusWake {
-  0% { opacity: 0; transform: scale(0.35); }
-  45% { opacity: 1; transform: scale(1.15); }
-  100% { opacity: 0.88; transform: scale(1); }
+  0% { opacity: 0; transform: scale(0.3); }
+  45% { opacity: 0.96; transform: scale(1.12); }
+  100% { opacity: 0.85; transform: scale(1); }
 }
 
-@keyframes caveLightShaft {
-  0% { opacity: 0; transform: scaleY(0.06); }
-  55% { opacity: 0.92; transform: scaleY(1); }
-  100% { opacity: 0.74; transform: scaleY(1); }
+@keyframes caveObliqueShaft {
+  0% { opacity: 0; transform: scale(0.08, 0.08); }
+  38% { opacity: 0.88; transform: scale(0.68, 0.68); }
+  78% { opacity: 0.94; transform: scale(1, 1); }
+  100% { opacity: 0.76; transform: scale(1, 1); }
 }
 
 @keyframes cavePoolSettle {
-  0% { opacity: 0; transform: scale(0.65); }
-  100% { opacity: 0.78; transform: scale(1); }
+  0% { opacity: 0; transform: scale(0.55); }
+  100% { opacity: 0.82; transform: scale(1); }
 }
 
 .cave-veil-body {
@@ -165,8 +166,8 @@ body[data-hall="inner-cave"] .meta-line {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.65rem;
-  font-size: 1.12rem;
+  gap: 0.7rem;
+  font-size: 1.14rem;
   letter-spacing: 0.04em;
   color: var(--text);
   text-decoration: none;
@@ -180,7 +181,7 @@ body[data-hall="inner-cave"] .meta-line {
 .mark-stroke {
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.7;
+  stroke-width: 2.6;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -188,7 +189,7 @@ body[data-hall="inner-cave"] .meta-line {
 .mark-stroke-inner {
   fill: none;
   stroke: var(--muted);
-  stroke-width: 1.35;
+  stroke-width: 1.3;
   stroke-linecap: round;
   stroke-linejoin: round;
   opacity: 0.78;
@@ -197,16 +198,31 @@ body[data-hall="inner-cave"] .meta-line {
 .mark-strata-sub {
   fill: none;
   stroke: var(--muted);
-  stroke-width: 1.25;
+  stroke-width: 1.2;
   stroke-linecap: round;
-  opacity: 0.65;
+  opacity: 0.68;
+}
+
+.mark-strata-deep {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0.42;
 }
 
 .mark-wave {
   fill: none;
   stroke: var(--accent);
   stroke-width: 1.05;
-  opacity: 0.64;
+  opacity: 0.68;
+}
+
+.mark-wave-outer {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 0.75;
+  opacity: 0.3;
 }
 
 .mark-particle {
@@ -215,7 +231,7 @@ body[data-hall="inner-cave"] .meta-line {
 
 .mark-oculus {
   fill: var(--accent);
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 .site-nav {
@@ -704,20 +720,52 @@ pre.raw-stone {
   fill: var(--accent);
 }
 
-.voiceprint-card {
+.threshold-banner {
   background: var(--surface);
   border: 1px solid var(--border);
-  padding: 1.15rem 1.35rem;
-  margin: 1.4rem 0;
+  border-left: 2px solid var(--accent-soft);
+  padding: 0.72rem 1.05rem;
+  margin: 0 0 1.8rem;
+}
+
+.threshold-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+}
+
+.threshold-banner-label {
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.threshold-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.threshold-banner-body {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 0.65s ease, opacity 0.65s ease, margin-top 0.5s ease;
+}
+
+.threshold-banner.is-open .threshold-banner-body {
+  max-height: 18rem;
+  opacity: 1;
+  margin-top: 0.85rem;
 }
 
 .voiceprint-canvas {
   display: block;
   width: 100%;
-  height: 148px;
+  height: 118px;
   background: #090a0c;
   border: 1px solid var(--border);
-  margin-top: 0.85rem;
 }
 
 .voiceprint-scale {
@@ -727,6 +775,12 @@ pre.raw-stone {
   font-size: 0.72rem;
   color: var(--muted);
   margin-top: 0.4rem;
+}
+
+.voiceprint-meaning {
+  font-size: 0.84rem;
+  color: var(--muted);
+  margin: 0.55rem 0 0;
 }
 
 .colophon-note {
@@ -990,17 +1044,29 @@ export const LENS_JS = `(function () {
   })();
 
   // 4. Single Signature Audio + Live FFT Voiceprint (A1-v2: Distant Signal -> Stone Cave Silence).
-  // Strictly click-triggered, zero autoplay, zero external audio files, soft-limited <= 0.45.
+  // Expands calmly as a top threshold banner on click; zero autoplay, zero external audio files.
   (function initThresholdVoiceprint() {
     var triggerBtn = document.getElementById("threshold-voiceprint-btn") || document.getElementById("receipt-resonance-btn");
     if (!triggerBtn) return;
 
+    var banner = document.getElementById("threshold-banner");
+    var closeBtn = document.getElementById("threshold-banner-close");
     var canvas = document.getElementById("threshold-voiceprint");
     var statusEl = document.getElementById("threshold-voiceprint-status");
     var vpCtx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
     var activeCtx = null;
     var activeTimer = null;
     var specRaf = null;
+
+    if (closeBtn && banner) {
+      closeBtn.addEventListener("click", function () {
+        stopVoiceprint();
+        banner.classList.remove("is-open");
+        triggerBtn.setAttribute("aria-expanded", "false");
+        closeBtn.classList.add("hidden");
+        if (statusEl) statusEl.textContent = "Silent (0.0)";
+      });
+    }
 
     function clearCanvas() {
       if (!vpCtx || !canvas) return;
@@ -1061,6 +1127,13 @@ export const LENS_JS = `(function () {
     clearCanvas();
 
     triggerBtn.addEventListener("click", function () {
+      if (banner) {
+        banner.classList.add("is-open");
+        triggerBtn.setAttribute("aria-expanded", "true");
+      }
+      if (closeBtn) {
+        closeBtn.classList.remove("hidden");
+      }
       var AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
         if (statusEl) statusEl.textContent = "WebAudio unavailable in this browser.";
