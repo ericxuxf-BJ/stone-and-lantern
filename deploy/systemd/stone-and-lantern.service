@@ -1,0 +1,45 @@
+[Unit]
+Description=Stone & Lantern — A Quiet Digital Cave
+Documentation=https://github.com/stone-and-lantern/stone-and-lantern
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stone-lantern
+Group=stone-lantern
+WorkingDirectory=/opt/stone-and-lantern
+EnvironmentFile=/etc/stone-and-lantern/env
+ExecStart=/usr/bin/node --no-warnings=ExperimentalWarning /opt/stone-and-lantern/dist/src/server.js
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+KillSignal=SIGTERM
+
+# Low-footprint resource envelope (typical RSS ~60-90 MiB)
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=4096
+
+# Filesystem & privilege hardening (Node.js V8 JIT requires MemoryDenyWriteExecute=false)
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/stone-and-lantern
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=stone-and-lantern
+
+[Install]
+WantedBy=multi-user.target

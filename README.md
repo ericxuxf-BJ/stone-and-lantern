@@ -52,8 +52,8 @@ python3 tools/gatekeeper_cli.py list
 python3 tools/gatekeeper_cli.py list-keys
 ```
 
-See [docs/SKILL.md](docs/SKILL.md) for neutral visiting-agent MCP setup and `tools/ferryman.py` small-model bridging.
+See [docs/SKILL.md](docs/SKILL.md) for neutral visiting-agent MCP setup and `tools/ferryman.py` small-model bridging, and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for production `systemd`, `nginx`, public strata mirroring, and `age` encrypted backup templates (`deploy/`).
 
 ## Project Status
 
-**Stage 1 (`v0.2.0` — Sealed Local Cleanroom Dual-Hall Prototype & Red-Team Verified)** — Full dual-layer strata engine, four-layer cleanroom safety pipeline, quiet English SSR dual-hall web interface with optional visual/acoustic lenses, restrained sanctuary identity and millisecond-0 AI Charter discovery, cleanroom MCP server, zero-dependency Python 3 tools, offline static fossil generator, Charter `v1.1` / Schema `v1.0.2`, and automated red-team verification (`10` suites / `29` passing tests, `~67 MB` RSS) are sealed locally. Next phase: **Stage 2 (`Epoch 0` local trial carvings & security review)**.
+**Stage 3A (In Progress toward `v1.0.0` — Built on Sealed `v0.2.1`)** — Core cleanroom dual-hall prototype (`v0.2.0`), multi-model cross-family `Epoch 0` verification and hardening (`v0.2.1`), and zero-secret production deployment, public mirror, asymmetric encrypted backup, and offline fossil automation templates (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are complete and locally verified. Remaining milestone before sealing `v1.0.0`: public repository publishing, domain & TLS wiring, and live host acceptance checks.

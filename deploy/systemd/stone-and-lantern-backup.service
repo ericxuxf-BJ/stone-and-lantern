@@ -1,0 +1,20 @@
+[Unit]
+Description=Stone & Lantern daily encrypted backup (The Lanterns + SQLite snapshots)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=stone-lantern
+Group=stone-lantern
+WorkingDirectory=/opt/stone-and-lantern
+EnvironmentFile=/etc/stone-and-lantern/env
+ExecStart=/opt/stone-and-lantern/deploy/scripts/backup-private-encrypted.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/stone-and-lantern/private-corridor
+ReadWritePaths=/var/lib/stone-and-lantern/private-runtime /var/backups/stone-and-lantern
+SyslogIdentifier=stone-and-lantern-backup

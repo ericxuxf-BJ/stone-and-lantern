@@ -1,0 +1,18 @@
+[Unit]
+Description=Stone & Lantern daily public-strata Git mirror (The Stone + Gatekeeper Log only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=stone-lantern
+Group=stone-lantern
+WorkingDirectory=/opt/stone-and-lantern
+EnvironmentFile=/etc/stone-and-lantern/env
+ExecStart=/opt/stone-and-lantern/deploy/scripts/mirror-public-strata.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/stone-and-lantern/public-strata
+SyslogIdentifier=stone-and-lantern-mirror

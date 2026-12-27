@@ -52,6 +52,8 @@ const TEXT_EXTENSIONS = new Set([
   ".txt",
   ".conf",
   ".service",
+  ".timer",
+  ".example",
   ".toml",
   ".sql",
   ".pem",

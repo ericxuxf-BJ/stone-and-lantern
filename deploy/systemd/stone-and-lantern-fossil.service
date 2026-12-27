@@ -1,0 +1,17 @@
+[Unit]
+Description=Stone & Lantern offline Static Fossil HTML generator
+
+[Service]
+Type=oneshot
+User=stone-lantern
+Group=stone-lantern
+WorkingDirectory=/opt/stone-and-lantern
+EnvironmentFile=/etc/stone-and-lantern/env
+ExecStart=/opt/stone-and-lantern/deploy/scripts/build-fossil.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/stone-and-lantern/public-strata
+ReadWritePaths=/var/www/stone-fossil
+SyslogIdentifier=stone-and-lantern-fossil

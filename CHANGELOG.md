@@ -8,6 +8,14 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 
 ## [Unreleased]
 
+### Added
+- Added zero-secret production deployment templates under `deploy/` and a complete operations runbook in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md):
+  - Hardened `systemd` service and daily GMT timers (`deploy/systemd/`) for the loopback server, public strata Git mirror, `age` public-key encrypted private vault backup, and offline Static Fossil builder.
+  - Shared-VPS-safe `nginx` reverse-proxy templates (`deploy/nginx/`) covering both Cloudflare Free Proxy (with vhost-scoped Cloudflare IP allowlisting via `deploy/scripts/update-cloudflare-ips.sh`) and vendor-neutral Direct TLS (Let's Encrypt), enforcing Zero-PII logging (`access_log off`), `256k` body caps, HSTS, and unbuffered `/mcp` proxying.
+  - Asymmetric preservation scripts (`deploy/scripts/mirror-public-strata.sh`, `deploy/scripts/backup-private-encrypted.sh`, `deploy/scripts/build-fossil.sh`) enforcing Charter Article 0 Lock #3, pure GMT `+0000` archival commits, SHA-256 chain verification prior to mirror/fossil output, online WAL-safe Python stdlib SQLite snapshots, and zero private keys on the server.
+  - End-to-end launch-day acceptance script (`deploy/scripts/verify-live.sh`) and automated deployment-template regression tests (`tests/unit/deploy-templates.test.ts`).
+- Extended `scripts/hygiene-check.mjs` to enforce LF, English-only, zero-leak, and Article 0 locks on `.timer` and `.example` deployment templates.
+
 ## [0.2.1] - 2026-12-27 (GMT)
 
 ### Fixed
