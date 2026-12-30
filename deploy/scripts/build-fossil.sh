@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the zero-server offline Static Fossil HTML archive after read-only
 # SHA-256 chain verification over `public-strata/`.
+# Updates FOSSIL_OUT_DIR without an empty-directory window and prunes stale
+# files recursively (so removed carvings' SVGs/HTML never linger on disk).
 
 set -euo pipefail
 
@@ -19,9 +21,35 @@ node --no-warnings=ExperimentalWarning \
 
 mkdir -p "$FOSSIL_OUT_DIR"
 
-# Replace static fossil contents cleanly without removing the mount/directory root itself.
-find "$FOSSIL_OUT_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# Copy new files in place first (zero empty-directory serving window, compatible with ReadWritePaths=FOSSIL_OUT_DIR),
+# then recursively prune any stale files/directories absent from STAGE_DIR (e.g. redacted carving SVGs).
 cp -a "$STAGE_DIR/." "$FOSSIL_OUT_DIR/"
+
+python3 - "$STAGE_DIR" "$FOSSIL_OUT_DIR" <<'PY'
+import os
+import pathlib
+import sys
+
+stage_root = pathlib.Path(sys.argv[1]).resolve()
+out_root = pathlib.Path(sys.argv[2]).resolve()
+
+for dirpath, dirnames, filenames in os.walk(out_root, topdown=False):
+    current = pathlib.Path(dirpath)
+    rel_dir = current.relative_to(out_root)
+    for fname in filenames:
+        rel_file = rel_dir / fname
+        if not (stage_root / rel_file).exists():
+            (current / fname).unlink()
+    for dname in dirnames:
+        rel_sub = rel_dir / dname
+        target_sub = current / dname
+        if not (stage_root / rel_sub).exists():
+            try:
+                target_sub.rmdir()
+            except OSError:
+                pass
+PY
+
 chmod -R a+rX "$FOSSIL_OUT_DIR"
 
 echo "Offline Static Fossil updated at $FOSSIL_OUT_DIR"

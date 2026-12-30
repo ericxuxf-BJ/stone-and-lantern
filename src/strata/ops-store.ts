@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import net from "node:net";
 import { SqliteDb } from "./sqlite-adapter.js";
 import { utcNowIso } from "./hash-chain.js";
 import type { GatekeeperHall, HeartbeatStatus } from "./types.js";
@@ -28,11 +29,133 @@ export interface RateLimitResult {
   readonly windowHours: number;
 }
 
+export type AutoGateLogDecision = "log" | "emit_summary" | "suppress";
+
+export class AuthOverloadError extends Error {
+  constructor(message = "Authentication verification capacity temporarily saturated.") {
+    super(message);
+    this.name = "AuthOverloadError";
+  }
+}
+
 const SCRYPT_KEYLEN = 32;
 const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 } as const;
 const MAX_TOKEN_LENGTH = 128;
 const MAX_INMEMORY_BUCKETS = 2048;
 const EPHEMERAL_PEPPER_ROTATE_MS = 24 * 3600 * 1000;
+const MAX_CONCURRENT_SCRYPT = 4;
+const MAX_SCRYPT_QUEUE = 16;
+const POSITIVE_AUTH_CACHE_TTL_MS = 30_000;
+const MAX_POSITIVE_AUTH_CACHE = 128;
+const OUTER_CORRIDOR_HOURLY_AUTO_LOG_CAP = 20;
+const INNER_CAVE_HOURLY_AUTO_LOG_CAP = 30;
+
+/**
+ * Normalizes a raw client IP / origin identifier before transient HMAC hashing:
+ * - IPv4 -> canonical `/32`
+ * - IPv4-mapped IPv6 (`::ffff:a.b.c.d` or `::ffff:xxxx:xxxx`) -> canonical IPv4 `/32`
+ * - Native IPv6 -> canonical zero-padded `/64` prefix (prevents `/128` rotation bypasses)
+ * - Non-IP test/loopback sentinels pass through safely without crashing.
+ */
+export function normalizeClientOriginForRateLimit(rawIdentifier: string): string {
+  let candidate = rawIdentifier.trim();
+  if (!candidate) return "unknown-visitor";
+  if (candidate.startsWith("[") && candidate.endsWith("]")) {
+    candidate = candidate.slice(1, -1).trim();
+  }
+  const zoneIdx = candidate.indexOf("%");
+  if (zoneIdx !== -1) {
+    candidate = candidate.slice(0, zoneIdx).trim();
+  }
+
+  const ipVer = net.isIP(candidate);
+  if (ipVer === 4) {
+    return candidate;
+  }
+  if (ipVer !== 6) {
+    return candidate || "unknown-visitor";
+  }
+
+  const groups = parseIpv6ToGroups(candidate);
+  if (!groups) {
+    return candidate.toLowerCase();
+  }
+
+  // Collapse IPv4-mapped IPv6 (::ffff:0:0/96) to canonical IPv4 /32
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  ) {
+    const g6 = groups[6]!;
+    const g7 = groups[7]!;
+    return `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+  }
+
+  const prefix = groups
+    .slice(0, 4)
+    .map((g) => g.toString(16).padStart(4, "0"))
+    .join(":");
+  return `${prefix}::/64`;
+}
+
+function parseIpv6ToGroups(raw: string): number[] | null {
+  const lower = raw.toLowerCase();
+  let working = lower;
+
+  // Handle dotted-quad IPv4 tail (e.g. ::ffff:192.0.2.1)
+  const lastColon = working.lastIndexOf(":");
+  let trailingIpv4Groups: [number, number] | null = null;
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes(".")) {
+    const v4Part = working.slice(lastColon + 1);
+    if (net.isIP(v4Part) !== 4) return null;
+    const octets = v4Part.split(".").map((o) => Number.parseInt(o, 10));
+    if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+      return null;
+    }
+    trailingIpv4Groups = [(octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!];
+    working = working.slice(0, lastColon);
+    if (working.endsWith(":")) {
+      // Preserve `::` when input was `::192.0.2.1`
+      working = `${working}:`;
+    }
+  }
+
+  const halves = working.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSide = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const nums: number[] = [];
+    for (const tok of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+      nums.push(Number.parseInt(tok, 16));
+    }
+    return nums;
+  };
+
+  const left = parseSide(halves[0]!);
+  const right = halves.length === 2 ? parseSide(halves[1]!) : [];
+  if (!left || !right) return null;
+
+  const tailCount = trailingIpv4Groups ? 2 : 0;
+  const totalFixed = left.length + right.length + tailCount;
+  if (halves.length === 1) {
+    if (totalFixed !== 8) return null;
+    return trailingIpv4Groups ? [...left, ...trailingIpv4Groups] : left;
+  }
+
+  const missing = 8 - totalFixed;
+  if (missing < 0) return null;
+  const zeros = Array.from({ length: missing }, () => 0);
+  return trailingIpv4Groups
+    ? [...left, ...zeros, ...right, ...trailingIpv4Groups]
+    : [...left, ...zeros, ...right];
+}
 
 export function hashSecretScrypt(secret: string, saltHex?: string): { saltHex: string; hashHex: string } {
   const salt = (saltHex ?? crypto.randomBytes(16).toString("hex")).toLowerCase();
@@ -105,24 +228,41 @@ function validateOptionalRateBound(value: number | undefined, min: number, max: 
   return value;
 }
 
+function pruneExpiredBuckets(map: Map<string, { count: number; resetAtMs: number }>, nowMs: number): void {
+  for (const [k, v] of map.entries()) {
+    if (nowMs >= v.resetAtMs) {
+      map.delete(k);
+    }
+  }
+}
+
 /**
  * Operational store (`private-runtime/ops.sqlite3`).
  * Strictly Zero-PII:
  * - Steward/agent keys are stored solely as salted scrypt hashes.
  * - Transient visitor IP hashing uses an ephemeral IN-MEMORY rotating pepper (never persisted
- *   on disk), preventing offline IPv4 reversal from database backups, and rolls smoothly across
- *   UTC midnight without a 2x boundary burst.
+ *   on disk), normalized to IPv4 `/32` or IPv6 `/64`.
  * - Expired submission_events are pruned automatically.
  */
 export class OpsStore {
   private readonly db: SqliteDb;
   private readonly envStewardHash: { saltHex: string; hashHex: string } | null;
   private readonly keyActorPepper: string;
+  private readonly cacheKeySecret: string;
   private ephemeralCurrentPepper: string;
   private ephemeralPrevPepper: string | null = null;
   private ephemeralPepperRotatedAtMs: number;
   private readonly authFailureBuckets = new Map<string, { count: number; resetAtMs: number }>();
+  private readonly originAuthFailureBuckets = new Map<string, { count: number; resetAtMs: number }>();
   private readonly rejectionLogBuckets = new Map<string, number>();
+  private readonly actorFailureBudgets = new Map<string, { count: number; resetAtMs: number }>();
+  private readonly hourlyAutoLogState = new Map<
+    GatekeeperHall,
+    { hourKey: string; count: number; summaryEmitted: boolean }
+  >();
+  private readonly positiveAuthCache = new Map<string, { key: VerifiedAccessKey; expiresAtMs: number }>();
+  private activeScryptCount = 0;
+  private readonly scryptWaiters: Array<() => void> = [];
 
   constructor(dbPath: string, envStewardKeyHash: string | null = null) {
     this.db = new SqliteDb(dbPath);
@@ -138,6 +278,7 @@ export class OpsStore {
     }
     this.initSchema();
     this.keyActorPepper = this.loadOrCreateKeyPepper();
+    this.cacheKeySecret = crypto.randomBytes(32).toString("hex");
     this.ephemeralCurrentPepper = crypto.randomBytes(32).toString("hex");
     this.ephemeralPepperRotatedAtMs = Date.now();
   }
@@ -241,22 +382,22 @@ export class OpsStore {
 
   /**
    * Computes transient, non-reversible in-memory HMAC digests for rate-limiting visitors.
-   * Returns current digest plus previous rotation digest (if any) so rolling rate windows
-   * stay seamless across rotation boundaries without storing any IP pepper on disk.
+   * Automatically normalizes IPv4 to `/32` and IPv6 to `/64` before hashing.
    */
   public hashTransientActorWindow(rawIdentifier: string, now: Date = new Date()): {
     current: string;
     allInWindow: readonly string[];
   } {
     this.rotateEphemeralPepperIfNeeded(now.getTime());
+    const normalized = normalizeClientOriginForRateLimit(rawIdentifier);
     const current = crypto
       .createHmac("sha256", this.ephemeralCurrentPepper)
-      .update(`visitor:${rawIdentifier}`)
+      .update(`visitor:${normalized}`)
       .digest("hex");
     if (this.ephemeralPrevPepper) {
       const prev = crypto
         .createHmac("sha256", this.ephemeralPrevPepper)
-        .update(`visitor:${rawIdentifier}`)
+        .update(`visitor:${normalized}`)
         .digest("hex");
       return { current, allInWindow: [current, prev] };
     }
@@ -279,8 +420,8 @@ export class OpsStore {
     if (role !== "agent" && role !== "steward") {
       throw new Error(`Invalid key role: ${String(role)}`);
     }
-    if (typeof label !== "string") {
-      throw new Error("Key label must be a string.");
+    if (typeof label !== "string" || !label.isWellFormed()) {
+      throw new Error("Key label must be a well-formed string.");
     }
     const cleanLabel = label.trim().slice(0, 80) || "unnamed";
     const rateWindowHours = validateOptionalRateBound(
@@ -334,7 +475,15 @@ export class OpsStore {
       utcNowIso(now),
       keyId,
     );
-    return result.changes > 0;
+    if (result.changes > 0) {
+      for (const [cacheKey, entry] of this.positiveAuthCache.entries()) {
+        if (entry.key.key_id === keyId) {
+          this.positiveAuthCache.delete(cacheKey);
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   public checkAuthThrottle(bucketKey: string, nowMs: number = Date.now()): boolean {
@@ -349,8 +498,11 @@ export class OpsStore {
 
   public recordAuthFailure(bucketKey: string, nowMs: number = Date.now()): void {
     if (this.authFailureBuckets.size >= MAX_INMEMORY_BUCKETS) {
-      const firstKey = this.authFailureBuckets.keys().next().value;
-      if (firstKey !== undefined) this.authFailureBuckets.delete(firstKey);
+      pruneExpiredBuckets(this.authFailureBuckets, nowMs);
+      if (this.authFailureBuckets.size >= MAX_INMEMORY_BUCKETS) {
+        const firstKey = this.authFailureBuckets.keys().next().value;
+        if (firstKey !== undefined) this.authFailureBuckets.delete(firstKey);
+      }
     }
     const existing = this.authFailureBuckets.get(bucketKey);
     if (!existing || nowMs >= existing.resetAtMs) {
@@ -360,25 +512,149 @@ export class OpsStore {
     }
   }
 
-  public shouldLogGatekeeperRejection(
+  public checkOriginAuthThrottle(role: AccessKeyRole, rawOrigin: string, nowMs: number = Date.now()): boolean {
+    const key = `origin-${role}:${normalizeClientOriginForRateLimit(rawOrigin)}`;
+    const entry = this.originAuthFailureBuckets.get(key);
+    if (!entry) return true;
+    if (nowMs >= entry.resetAtMs) {
+      this.originAuthFailureBuckets.delete(key);
+      return true;
+    }
+    return entry.count < 20;
+  }
+
+  public recordOriginAuthFailure(role: AccessKeyRole, rawOrigin: string, nowMs: number = Date.now()): void {
+    const key = `origin-${role}:${normalizeClientOriginForRateLimit(rawOrigin)}`;
+    if (this.originAuthFailureBuckets.size >= MAX_INMEMORY_BUCKETS) {
+      pruneExpiredBuckets(this.originAuthFailureBuckets, nowMs);
+      if (this.originAuthFailureBuckets.size >= MAX_INMEMORY_BUCKETS) {
+        const firstKey = this.originAuthFailureBuckets.keys().next().value;
+        if (firstKey !== undefined) this.originAuthFailureBuckets.delete(firstKey);
+      }
+    }
+    const existing = this.originAuthFailureBuckets.get(key);
+    if (!existing || nowMs >= existing.resetAtMs) {
+      this.originAuthFailureBuckets.set(key, { count: 1, resetAtMs: nowMs + 60_000 });
+    } else {
+      existing.count += 1;
+    }
+  }
+
+  /**
+   * Per-actor hourly failure budget for anonymous Outer Corridor submissions.
+   * Prevents an IPv6 `/64` or single client from triggering unlimited validation errors.
+   */
+  public checkActorFailureBudget(
+    actorHash: string,
+    hall: GatekeeperHall,
+    maxFailuresPerHour = 10,
+    now: Date = new Date(),
+  ): boolean {
+    const key = `${hall}:${actorHash}`;
+    const nowMs = now.getTime();
+    const entry = this.actorFailureBudgets.get(key);
+    if (!entry) return true;
+    if (nowMs >= entry.resetAtMs) {
+      this.actorFailureBudgets.delete(key);
+      return true;
+    }
+    return entry.count < maxFailuresPerHour;
+  }
+
+  public recordActorFailure(actorHash: string, hall: GatekeeperHall, now: Date = new Date()): void {
+    const key = `${hall}:${actorHash}`;
+    const nowMs = now.getTime();
+    if (this.actorFailureBudgets.size >= MAX_INMEMORY_BUCKETS) {
+      pruneExpiredBuckets(this.actorFailureBudgets, nowMs);
+      if (this.actorFailureBudgets.size >= MAX_INMEMORY_BUCKETS) {
+        const firstKey = this.actorFailureBudgets.keys().next().value;
+        if (firstKey !== undefined) this.actorFailureBudgets.delete(firstKey);
+      }
+    }
+    const existing = this.actorFailureBudgets.get(key);
+    if (!existing || nowMs >= existing.resetAtMs) {
+      this.actorFailureBudgets.set(key, { count: 1, resetAtMs: nowMs + 3600_000 });
+    } else {
+      existing.count += 1;
+    }
+  }
+
+  /**
+   * Per-hall automatic Gatekeeper Log write gate combining per-actor cooldown
+   * AND a per-hall hourly cap so anonymous Outer Corridor floods can never flood disk
+   * or blind authenticated Inner Cave logs.
+   */
+  public consumeAutoGateLogSlot(
+    hall: GatekeeperHall,
     actorHash: string,
     reasonCode: string,
     now: Date = new Date(),
-  ): boolean {
+  ): AutoGateLogDecision {
     const cooldownMs =
       reasonCode === "REJECTED_RATE_OR_DUPLICATE" ? 30 * 60_000 : 10 * 60_000;
-    const key = `${actorHash}:${reasonCode}`;
+    const key = `${hall}:${actorHash}:${reasonCode}`;
     const nowMs = now.getTime();
     const lastMs = this.rejectionLogBuckets.get(key);
     if (lastMs !== undefined && nowMs - lastMs < cooldownMs) {
-      return false;
+      return "suppress";
     }
     if (this.rejectionLogBuckets.size >= MAX_INMEMORY_BUCKETS) {
       const firstKey = this.rejectionLogBuckets.keys().next().value;
       if (firstKey !== undefined) this.rejectionLogBuckets.delete(firstKey);
     }
     this.rejectionLogBuckets.set(key, nowMs);
-    return true;
+
+    const hourKey = utcNowIso(now).slice(0, 13); // YYYY-MM-DDTHH
+    const cap = hall === "outer_corridor" ? OUTER_CORRIDOR_HOURLY_AUTO_LOG_CAP : INNER_CAVE_HOURLY_AUTO_LOG_CAP;
+    let state = this.hourlyAutoLogState.get(hall);
+    if (!state || state.hourKey !== hourKey) {
+      state = { hourKey, count: 0, summaryEmitted: false };
+      this.hourlyAutoLogState.set(hall, state);
+    }
+    if (state.count < cap) {
+      state.count += 1;
+      return "log";
+    }
+    if (!state.summaryEmitted) {
+      state.summaryEmitted = true;
+      return "emit_summary";
+    }
+    return "suppress";
+  }
+
+  public shouldLogGatekeeperRejection(
+    actorHash: string,
+    reasonCode: string,
+    now: Date = new Date(),
+    hall: GatekeeperHall = "inner_cave",
+  ): boolean {
+    return this.consumeAutoGateLogSlot(hall, actorHash, reasonCode, now) === "log";
+  }
+
+  private async runWithScryptLimit<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeScryptCount >= MAX_CONCURRENT_SCRYPT) {
+      if (this.scryptWaiters.length >= MAX_SCRYPT_QUEUE) {
+        throw new AuthOverloadError();
+      }
+      await new Promise<void>((resolve) => {
+        this.scryptWaiters.push(resolve);
+      });
+    }
+    this.activeScryptCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeScryptCount -= 1;
+      const next = this.scryptWaiters.shift();
+      if (next) next();
+    }
+  }
+
+  private computePositiveCacheKey(expectedRole: AccessKeyRole, trimmedToken: string): string {
+    return crypto
+      .createHmac("sha256", this.cacheKeySecret)
+      .update(`${expectedRole}:${trimmedToken}`)
+      .digest("hex");
   }
 
   public async verifyKeyAsync(
@@ -391,6 +667,16 @@ export class OpsStore {
     const trimmed = rawToken.trim();
     if (trimmed.length === 0 || trimmed.length > MAX_TOKEN_LENGTH) {
       return null;
+    }
+
+    const nowMs = Date.now();
+    const cacheKey = this.computePositiveCacheKey(expectedRole, trimmed);
+    const cached = this.positiveAuthCache.get(cacheKey);
+    if (cached) {
+      if (nowMs < cached.expiresAtMs) {
+        return cached.key;
+      }
+      this.positiveAuthCache.delete(cacheKey);
     }
 
     const parsed = parseToken(trimmed);
@@ -412,15 +698,19 @@ export class OpsStore {
       }>("SELECT * FROM access_keys WHERE key_id = ?;", parsed.keyId);
 
       if (row && row.revoked_at === null && row.role === expectedRole) {
-        const ok = await verifySecretScryptAsync(parsed.secret, row.salt_hex, row.hash_hex);
+        const ok = await this.runWithScryptLimit(() =>
+          verifySecretScryptAsync(parsed.secret, row.salt_hex, row.hash_hex),
+        );
         if (ok) {
-          return {
+          const verified: VerifiedAccessKey = {
             key_id: row.key_id,
             role: row.role,
             label: row.label,
             rate_window_hours: row.rate_window_hours,
             rate_max_submissions: row.rate_max_submissions,
           };
+          this.storePositiveCache(cacheKey, verified, nowMs);
+          return verified;
         }
         return null;
       }
@@ -430,23 +720,39 @@ export class OpsStore {
     }
 
     if (expectedRole === "steward" && this.envStewardHash && trimmed.length >= 16) {
-      const ok = await verifySecretScryptAsync(
-        trimmed,
-        this.envStewardHash.saltHex,
-        this.envStewardHash.hashHex,
+      const ok = await this.runWithScryptLimit(() =>
+        verifySecretScryptAsync(trimmed, this.envStewardHash!.saltHex, this.envStewardHash!.hashHex),
       );
       if (ok) {
-        return {
+        const verified: VerifiedAccessKey = {
           key_id: "env_steward",
           role: "steward",
           label: "env-configured steward",
           rate_window_hours: null,
           rate_max_submissions: null,
         };
+        this.storePositiveCache(cacheKey, verified, nowMs);
+        return verified;
       }
     }
 
     return null;
+  }
+
+  private storePositiveCache(cacheKey: string, key: VerifiedAccessKey, nowMs: number): void {
+    if (this.positiveAuthCache.size >= MAX_POSITIVE_AUTH_CACHE) {
+      for (const [k, v] of this.positiveAuthCache.entries()) {
+        if (nowMs >= v.expiresAtMs) this.positiveAuthCache.delete(k);
+      }
+      if (this.positiveAuthCache.size >= MAX_POSITIVE_AUTH_CACHE) {
+        const firstKey = this.positiveAuthCache.keys().next().value;
+        if (firstKey !== undefined) this.positiveAuthCache.delete(firstKey);
+      }
+    }
+    this.positiveAuthCache.set(cacheKey, {
+      key,
+      expiresAtMs: nowMs + POSITIVE_AUTH_CACHE_TTL_MS,
+    });
   }
 
   public verifyKey(rawToken: string, expectedRole: AccessKeyRole): VerifiedAccessKey | null {

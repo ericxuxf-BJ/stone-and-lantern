@@ -2,8 +2,9 @@
 # Daily public Git mirror for `public-strata/` ONLY (The Stone + Gatekeeper Log).
 # Enforces Charter Article 0 Lock #3 & ADR-007:
 #   - Operates strictly inside `${DATA_ROOT}/public-strata`.
-#   - Refuses to proceed if any private-corridor, private-runtime, SQLite, or key file is present.
-#   - Verifies the entire SHA-256 hash chain before committing.
+#   - Refuses to proceed if any private-corridor, private-runtime, SQLite, key, temp, or symlink file is present.
+#   - Exports the EXACT staged Git tree (`git write-tree` + `git archive`) and verifies the complete
+#     SHA-256 hash chain against that exact snapshot (eliminating TOCTOU races with live carvings).
 #   - Records pure GMT (+0000) Git timestamps and prints Epoch Chain Head Anchors.
 
 set -euo pipefail
@@ -32,30 +33,91 @@ if [[ ! -d "$STRATA_DIR/.git" ]]; then
   exit 1
 fi
 
-# Hard asymmetric privacy boundary: refuse if any private or database artifact sits inside public-strata/.
-LEAKED="$(find "$STRATA_DIR" -maxdepth 4 -not -path "$STRATA_DIR/.git/*" \( \
-  -name "private-corridor" -o \
-  -name "private-runtime" -o \
-  -name "lanterns.jsonl" -o \
-  -name "*.sqlite3" -o \
-  -name "*.sqlite3-wal" -o \
-  -name "*.sqlite3-shm" -o \
-  -name "*.db" -o \
-  -name "*.age" -o \
-  -name "*.enc" -o \
-  -name "*.key" -o \
-  -name ".env" -o \
-  -name ".env.*" \
-\) -print)"
+scan_forbidden_artifacts() {
+  local target_dir="$1"
+  find "$target_dir" -path "$target_dir/.git" -prune -o \( \
+    -type l -o \
+    -name "private-corridor" -o \
+    -name "private-runtime" -o \
+    -name "lanterns.jsonl" -o \
+    -name "*.sqlite3" -o \
+    -name "*.sqlite3-wal" -o \
+    -name "*.sqlite3-shm" -o \
+    -name "*.db" -o \
+    -name "*.age" -o \
+    -name "*.enc" -o \
+    -name "*.key" -o \
+    -name "*.tmp" -o \
+    -name "*.tmp.*" -o \
+    -name ".env" -o \
+    -name ".env.*" \
+  \) -print
+}
 
-if [[ -n "$LEAKED" ]]; then
-  echo "ABORT: forbidden private or runtime artifact found inside public-strata/:" >&2
-  echo "$LEAKED" >&2
-  exit 1
+# Serialize overlapping mirror invocations via a lock inside `.git/` (never tracked by Git).
+LOCK_FILE="$STRATA_DIR/.git/mirror.lock"
+exec 9>"$LOCK_FILE"
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || {
+    echo "Another mirror run is already holding $LOCK_FILE; exiting cleanly." >&2
+    exit 0
+  }
 fi
 
-# Verify SHA-256 chain integrity and extract Epoch Chain Head Anchors before committing.
-ANCHOR_SUMMARY="$(node --no-warnings=ExperimentalWarning --input-type=module - "$APP_DIR" "$STRATA_DIR" <<'NODE'
+cd "$STRATA_DIR"
+
+# Stage ONLY explicit allowlisted archival paths (never fallback to `git add --all` across arbitrary files).
+ALLOWLIST=(.gitattributes CHARTER.md SCHEMA.md READ_ME_IN_100_YEARS.txt inner-cave gatekeeper-log)
+
+VERIFY_TMP=""
+cleanup_tmp() {
+  if [[ -n "$VERIFY_TMP" && -d "$VERIFY_TMP" ]]; then
+    rm -rf "$VERIFY_TMP"
+  fi
+}
+trap cleanup_tmp EXIT
+
+ANCHOR_SUMMARY=""
+VERIFIED=0
+
+# Retry up to 3 times with brief sleep in case the live Node process was mid-etch during staging.
+for attempt in 1 2 3; do
+  # Full-depth working-tree privacy & symlink guard before staging.
+  LEAKED="$(scan_forbidden_artifacts "$STRATA_DIR")"
+  if [[ -n "$LEAKED" ]]; then
+    echo "ABORT: forbidden private, runtime, symlink, or temp artifact found inside public-strata/:" >&2
+    echo "$LEAKED" >&2
+    exit 1
+  fi
+
+  STAGE_PATHS=()
+  for p in "${ALLOWLIST[@]}"; do
+    if [[ -e "$STRATA_DIR/$p" ]]; then
+      STAGE_PATHS+=("$p")
+    fi
+  done
+  if [[ "${#STAGE_PATHS[@]}" -eq 0 ]]; then
+    echo "ABORT: no allowlisted public-strata files found to mirror." >&2
+    exit 1
+  fi
+
+  git reset -q HEAD -- . >/dev/null 2>&1 || true
+  git add --all -- "${STAGE_PATHS[@]}"
+
+  # Export the EXACT staged Git tree and verify both privacy invariants and SHA-256 chain against it.
+  TREE_OID="$(git write-tree)"
+  cleanup_tmp
+  VERIFY_TMP="$(mktemp -d)"
+  git archive "$TREE_OID" | tar -x -C "$VERIFY_TMP"
+
+  STAGED_LEAKED="$(scan_forbidden_artifacts "$VERIFY_TMP")"
+  if [[ -n "$STAGED_LEAKED" ]]; then
+    echo "ABORT: forbidden artifact detected inside staged Git tree:" >&2
+    echo "$STAGED_LEAKED" >&2
+    exit 1
+  fi
+
+  if ANCHOR_SUMMARY="$(node --no-warnings=ExperimentalWarning --input-type=module - "$APP_DIR" "$VERIFY_TMP" <<'NODE'
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -103,12 +165,23 @@ console.log(
   (heads.length > 0 ? ` | heads: ${heads.join(", ")}` : " | empty")
 );
 NODE
-)"
+  )"; then
+    VERIFIED=1
+    break
+  fi
+
+  if [[ "$attempt" -lt 3 ]]; then
+    echo "Staged tree verification retry (${attempt}/3) in case a live write was in progress..." >&2
+    sleep 1
+  fi
+done
+
+if [[ "$VERIFIED" -ne 1 ]]; then
+  echo "ABORT: staged public-strata tree failed SHA-256 verification after 3 attempts." >&2
+  exit 1
+fi
 
 echo "Strata integrity OK: $ANCHOR_SUMMARY"
-
-cd "$STRATA_DIR"
-git add --all -- CHARTER.md SCHEMA.md READ_ME_IN_100_YEARS.txt inner-cave gatekeeper-log 2>/dev/null || git add --all
 
 if [[ -n "$(git diff --cached --name-only)" ]]; then
   GMT_ISO="$(TZ=UTC date -u +"%Y-%m-%dT%H:%M:%SZ")"

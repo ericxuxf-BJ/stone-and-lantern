@@ -153,6 +153,43 @@ export class StagingStore {
     return rows.map(hydrateRow);
   }
 
+  public countPending(hall?: GatekeeperHall): number {
+    if (hall) {
+      const row = this.db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM staging_queue WHERE hall = ? AND status IN ('pending', 'approving');",
+        hall,
+      );
+      return Number(row?.cnt ?? 0);
+    }
+    const row = this.db.get<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM staging_queue WHERE status IN ('pending', 'approving');",
+    );
+    return Number(row?.cnt ?? 0);
+  }
+
+  public listStuckApproving(): StagingItem[] {
+    const rows = this.db.all<StagingRow>(
+      "SELECT * FROM staging_queue WHERE status = 'approving' ORDER BY submitted_at ASC;",
+    );
+    return rows.map(hydrateRow);
+  }
+
+  /**
+   * Scrubs sensitive draft plaintext from `staging.sqlite3` after a rare Charter
+   * post-carving removal so accidental secrets do not linger in private backups.
+   */
+  public redactPublishedItem(publishedId: string): number {
+    const res = this.db.run(
+      `UPDATE staging_queue
+       SET sanitized_json = '{"redacted":true}',
+           inspection_text = '[redacted post-carving]',
+           sanitization_notes = '[]'
+       WHERE published_id = ?;`,
+      publishedId,
+    );
+    return res.changes;
+  }
+
   public claimForApproval(id: string): boolean {
     const res = this.db.run(
       `UPDATE staging_queue

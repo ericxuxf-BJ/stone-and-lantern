@@ -104,6 +104,11 @@ describe("Stage 3A: zero-secret production deployment templates and runbook", ()
     assert.match(mirrorScript, /private-corridor/);
     assert.match(mirrorScript, /private-runtime/);
     assert.match(mirrorScript, /verifyPublicStrataChainFromDir/);
+    assert.match(mirrorScript, /git write-tree/);
+    assert.match(mirrorScript, /git archive/);
+    assert.match(mirrorScript, /-type l/);
+    assert.doesNotMatch(mirrorScript, /\|\|\s*git add --all/);
+    assert.doesNotMatch(mirrorScript, /-maxdepth 4/);
     assert.match(mirrorScript, /GIT_AUTHOR_DATE="\$GIT_GMT"/);
     assert.match(mirrorScript, /GIT_COMMITTER_DATE="\$GIT_GMT"/);
     assert.match(mirrorScript, /\+0000/);
@@ -122,6 +127,8 @@ describe("Stage 3A: zero-secret production deployment templates and runbook", ()
     const fossilScript = readRepoFile("deploy/scripts/build-fossil.sh");
     assert.match(fossilScript, /dist\/src\/fossil\/cli\.js/);
     assert.match(fossilScript, /--strata "\$STRATA_DIR"/);
+    assert.match(fossilScript, /os\.walk\(out_root, topdown=False\)/);
+    assert.doesNotMatch(fossilScript, /find "\$FOSSIL_OUT_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf/);
 
     const verifyScript = readRepoFile("deploy/scripts/verify-live.sh");
     assert.match(verifyScript, /2026-12-25T16:43:00Z/);

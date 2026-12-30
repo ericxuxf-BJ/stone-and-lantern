@@ -21,8 +21,30 @@ const ALLOWED_ELEMENTS = new Set([
   "clipPath",
 ]);
 
+/**
+ * Strict element -> allowed parent container map.
+ * Blocks orphan `<tspan>`, `<text>` inside non-rendered/shape elements, and stray shapes inside `<defs>`.
+ */
+const ALLOWED_PARENTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  g: new Set(["svg", "g"]),
+  defs: new Set(["svg", "g"]),
+  linearGradient: new Set(["svg", "defs", "g"]),
+  radialGradient: new Set(["svg", "defs", "g"]),
+  stop: new Set(["linearGradient", "radialGradient"]),
+  clipPath: new Set(["svg", "defs", "g"]),
+  path: new Set(["svg", "g", "clipPath"]),
+  circle: new Set(["svg", "g", "clipPath"]),
+  ellipse: new Set(["svg", "g", "clipPath"]),
+  rect: new Set(["svg", "g", "clipPath"]),
+  line: new Set(["svg", "g", "clipPath"]),
+  polyline: new Set(["svg", "g", "clipPath"]),
+  polygon: new Set(["svg", "g", "clipPath"]),
+  text: new Set(["svg", "g"]),
+  tspan: new Set(["text", "tspan"]),
+};
+
 const STRIPPED_METADATA_ELEMENTS = new Set(["metadata", "title", "desc"]);
-const NON_RENDERED_CONTAINERS = new Set(["defs", "clipPath"]);
+const NON_RENDERED_CONTAINERS = new Set(["defs", "clipPath", "linearGradient", "radialGradient", "stop"]);
 
 const ALLOWED_ATTRIBUTES = new Set([
   "xmlns",
@@ -68,22 +90,80 @@ const ALLOWED_ATTRIBUTES = new Set([
   "letter-spacing",
 ]);
 
+/**
+ * Exact CSS Color 3 / SVG 1.1 named colors (plus `rebeccapurple`).
+ * Intentionally excludes `inherit`, `initial`, `unset`, `revert`, `currentcolor`, and arbitrary words.
+ */
+const SVG_NAMED_COLORS = new Set([
+  "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+  "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse",
+  "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan",
+  "darkgoldenrod", "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta",
+  "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon", "darkseagreen",
+  "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink",
+  "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen",
+  "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow",
+  "grey", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki", "lavender",
+  "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
+  "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
+  "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
+  "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine",
+  "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue",
+  "mediumspringgreen", "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream",
+  "mistyrose", "moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange",
+  "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise", "palevioletred",
+  "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple",
+  "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell",
+  "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen",
+  "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat", "white",
+  "whitesmoke", "yellow", "yellowgreen",
+]);
+
+const ENUM_ATTR_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
+  gradientUnits: new Set(["userSpaceOnUse", "objectBoundingBox"]),
+  "fill-rule": new Set(["nonzero", "evenodd"]),
+  "stroke-linecap": new Set(["butt", "round", "square"]),
+  "stroke-linejoin": new Set(["miter", "round", "bevel"]),
+  "text-anchor": new Set(["start", "middle", "end"]),
+  "dominant-baseline": new Set([
+    "auto",
+    "middle",
+    "central",
+    "hanging",
+    "mathematical",
+    "alphabetic",
+    "ideographic",
+    "text-before-edge",
+    "text-after-edge",
+    "text-top",
+    "text-bottom",
+  ]),
+};
+
+const FONT_WEIGHT_KEYWORDS = new Set(["normal", "bold", "bolder", "lighter"]);
 const LARGE_GEOMETRY_ATTRS = new Set(["d", "points"]);
 const URL_LOCAL_REF_ATTRS = new Set(["fill", "stroke", "clip-path"]);
 const LOCAL_URL_REGEX = /^url\(#([A-Za-z_][A-Za-z0-9_-]{0,63})\)$/;
 const DANGEROUS_URI_REGEX = /(?:javascript|vbscript|data|http|https|file|ftp)\s*:/i;
 const STRICT_NUMBER_REGEX = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+const SVG_ID_REGEX = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const FONT_FAMILY_REGEX = /^[A-Za-z0-9 ,'-]{1,128}$/;
 
 const MAX_ELEMENTS = 2000;
 const MAX_DEPTH = 32;
 const MAX_CANVAS_DIM = 8192;
+const MAX_ASSUMED_RENDER_DIM = 1000;
 const MAX_COORD_MAGNITUDE = 100_000;
+const MAX_TRANSFORM_LENGTH = 512;
+const MAX_PATH_NUMBERS = 32_768;
+const MAX_POINTS_NUMBERS = 16_384;
 const ROOT_FONT_SIZE_PX = 16;
 
 export interface SvgSanitizeResult {
   readonly ok: boolean;
   readonly svg?: string;
   readonly visibleText?: readonly string[];
+  readonly attributeText?: readonly string[];
   readonly notes?: readonly string[];
   readonly error?: string;
 }
@@ -98,6 +178,13 @@ interface SvgElementNode {
 type AffineMatrix = readonly [number, number, number, number, number, number];
 const IDENTITY_MATRIX: AffineMatrix = [1, 0, 0, 1, 0, 0];
 
+interface ViewBoxRect {
+  readonly minX: number;
+  readonly minY: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface EffectiveStyle {
   opacity: number;
   fillOpacity: number;
@@ -107,6 +194,7 @@ interface EffectiveStyle {
   fill: string;
   stroke: string;
   matrix: AffineMatrix;
+  insideClipPath: boolean;
 }
 
 function multiplyMatrices(m1: AffineMatrix, m2: AffineMatrix): AffineMatrix {
@@ -120,29 +208,68 @@ function multiplyMatrices(m1: AffineMatrix, m2: AffineMatrix): AffineMatrix {
   ];
 }
 
+/**
+ * Exact cancellation-free smallest singular value sigma_min of the 2x2 linear submatrix [a c; b d].
+ * Prevents shear/anisotropic matrices (e.g. matrix(1, 0, 100, 1, 0, 0)) from hiding microscopic text.
+ */
 function minScaleOfMatrix(m: AffineMatrix): number {
-  const sx = Math.hypot(m[0], m[1]);
-  const sy = Math.hypot(m[2], m[3]);
-  const det = Math.abs(m[0] * m[3] - m[1] * m[2]);
-  if (sx === 0 || sy === 0 || det === 0) return 0;
-  return Math.min(sx, sy, Math.sqrt(det));
+  const [a, b, c, d] = m;
+  const det = Math.abs(a * d - b * c);
+  if (!Number.isFinite(det) || det === 0) return 0;
+  const p = Math.hypot(a + d, b - c);
+  const q = Math.hypot(a - d, b + c);
+  const sigmaMax = 0.5 * (p + q);
+  if (!Number.isFinite(sigmaMax) || sigmaMax === 0) return 0;
+  return det / sigmaMax;
 }
 
+function transformPoint(m: AffineMatrix, x: number, y: number): [number, number] {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+
+/**
+ * Strict O(N) sticky linear parser for SVG `transform` and `gradientTransform` lists.
+ * Enforces MAX_TRANSFORM_LENGTH to prevent quadratic backtracking or algorithmic DoS.
+ */
 function parseTransformChain(raw: string): { ok: true; matrix: AffineMatrix } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, matrix: IDENTITY_MATRIX };
+  if (trimmed.length > MAX_TRANSFORM_LENGTH) {
+    return { ok: false, error: `SVG transform exceeds maximum length (${MAX_TRANSFORM_LENGTH}).` };
+  }
 
   let result: AffineMatrix = IDENTITY_MATRIX;
-  const fnRegex = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+  const fnRegex = /([a-zA-Z]{1,16})\s*\(([^()]*)\)/y;
+  let pos = 0;
+  const len = trimmed.length;
+  let count = 0;
 
-  while ((match = fnRegex.exec(trimmed)) !== null) {
-    const gap = trimmed.slice(lastIndex, match.index).trim();
-    if (gap && gap !== ",") {
+  while (pos < len) {
+    if (count > 0) {
+      let sawComma = false;
+      while (pos < len) {
+        const ch = trimmed[pos]!;
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+          pos += 1;
+        } else if (ch === "," && !sawComma) {
+          sawComma = true;
+          pos += 1;
+        } else {
+          break;
+        }
+      }
+      if (pos >= len) {
+        return { ok: false, error: "Malformed trailing SVG transform syntax." };
+      }
+    }
+
+    fnRegex.lastIndex = pos;
+    const match = fnRegex.exec(trimmed);
+    if (!match) {
       return { ok: false, error: "Malformed SVG transform syntax." };
     }
-    lastIndex = fnRegex.lastIndex;
+    pos = fnRegex.lastIndex;
+    count += 1;
 
     const fnName = match[1]!.toLowerCase();
     const rawArgs = match[2]!
@@ -157,6 +284,9 @@ function parseTransformChain(raw: string): { ok: true; matrix: AffineMatrix } | 
     let step: AffineMatrix;
     if (fnName === "matrix") {
       if (nums.length !== 6) return { ok: false, error: "SVG matrix() requires 6 numbers." };
+      if (Math.abs(nums[4]!) > MAX_COORD_MAGNITUDE || Math.abs(nums[5]!) > MAX_COORD_MAGNITUDE) {
+        return { ok: false, error: "SVG matrix() translation exceeds safe bounds." };
+      }
       step = [nums[0]!, nums[1]!, nums[2]!, nums[3]!, nums[4]!, nums[5]!];
     } else if (fnName === "translate") {
       if (nums.length < 1 || nums.length > 2) return { ok: false, error: "SVG translate() requires 1-2 numbers." };
@@ -192,6 +322,9 @@ function parseTransformChain(raw: string): { ok: true; matrix: AffineMatrix } | 
       if (nums.length === 3) {
         const cx = nums[1]!;
         const cy = nums[2]!;
+        if (Math.abs(cx) > MAX_COORD_MAGNITUDE || Math.abs(cy) > MAX_COORD_MAGNITUDE) {
+          return { ok: false, error: "SVG rotate() pivot exceeds safe bounds." };
+        }
         step = multiplyMatrices(
           multiplyMatrices([1, 0, 0, 1, cx, cy], [cos, sin, -sin, cos, 0, 0]),
           [1, 0, 0, 1, -cx, -cy],
@@ -214,16 +347,228 @@ function parseTransformChain(raw: string): { ok: true; matrix: AffineMatrix } | 
     }
 
     result = multiplyMatrices(result, step);
-  }
-
-  if (trimmed.slice(lastIndex).trim() !== "") {
-    return { ok: false, error: "Malformed trailing SVG transform syntax." };
+    if (
+      !result.every(Number.isFinite) ||
+      Math.abs(result[4]) > MAX_COORD_MAGNITUDE ||
+      Math.abs(result[5]) > MAX_COORD_MAGNITUDE
+    ) {
+      return { ok: false, error: "Composed SVG transform exceeds safe coordinate bounds." };
+    }
   }
 
   if (minScaleOfMatrix(result) < 0.1) {
     return { ok: false, error: "Singular or near-zero SVG transform matrix rejected." };
   }
   return { ok: true, matrix: result };
+}
+
+/**
+ * Strict linear W3C SVG Path BNF validator.
+ * Handles implicit repeated commands (M->L, m->l), compact arc flags (e.g. A32 32 0 0180 46),
+ * and delimiter-free numbers (M10-20L.5.5) while mathematically forbidding arbitrary words.
+ */
+function validatePathData(raw: string): string | null {
+  const len = raw.length;
+  let pos = 0;
+
+  const skipWs = (): void => {
+    while (pos < len) {
+      const c = raw.charCodeAt(pos);
+      if (c === 32 || c === 9 || c === 10 || c === 13) pos += 1;
+      else break;
+    }
+  };
+
+  const skipCommaWs = (): void => {
+    skipWs();
+    if (pos < len && raw.charCodeAt(pos) === 44) {
+      pos += 1;
+      skipWs();
+    }
+  };
+
+  const readNumber = (): number | null => {
+    const start = pos;
+    if (pos < len && (raw[pos] === "+" || raw[pos] === "-")) pos += 1;
+    let digits = 0;
+    while (pos < len && raw.charCodeAt(pos) >= 48 && raw.charCodeAt(pos) <= 57) {
+      pos += 1;
+      digits += 1;
+    }
+    if (pos < len && raw[pos] === ".") {
+      pos += 1;
+      while (pos < len && raw.charCodeAt(pos) >= 48 && raw.charCodeAt(pos) <= 57) {
+        pos += 1;
+        digits += 1;
+      }
+    }
+    if (digits === 0) {
+      pos = start;
+      return null;
+    }
+    if (pos < len && (raw[pos] === "e" || raw[pos] === "E")) {
+      const expStart = pos;
+      pos += 1;
+      if (pos < len && (raw[pos] === "+" || raw[pos] === "-")) pos += 1;
+      let expDigits = 0;
+      while (pos < len && raw.charCodeAt(pos) >= 48 && raw.charCodeAt(pos) <= 57) {
+        pos += 1;
+        expDigits += 1;
+      }
+      if (expDigits === 0) {
+        pos = expStart;
+        return null;
+      }
+    }
+    const num = Number.parseFloat(raw.slice(start, pos));
+    if (!Number.isFinite(num) || Math.abs(num) > MAX_COORD_MAGNITUDE) {
+      return null;
+    }
+    return num;
+  };
+
+  const readArcFlag = (): boolean => {
+    if (pos < len && (raw[pos] === "0" || raw[pos] === "1")) {
+      pos += 1;
+      return true;
+    }
+    return false;
+  };
+
+  const commandArity = (cmd: string): number => {
+    switch (cmd) {
+      case "Z":
+      case "z":
+        return 0;
+      case "H":
+      case "h":
+      case "V":
+      case "v":
+        return 1;
+      case "M":
+      case "m":
+      case "L":
+      case "l":
+      case "T":
+      case "t":
+        return 2;
+      case "S":
+      case "s":
+      case "Q":
+      case "q":
+        return 4;
+      case "C":
+      case "c":
+        return 6;
+      case "A":
+      case "a":
+        return 7;
+      default:
+        return -1;
+    }
+  };
+
+  const canStartNumber = (): boolean => {
+    if (pos >= len) return false;
+    const ch = raw[pos]!;
+    return (ch >= "0" && ch <= "9") || ch === "+" || ch === "-" || ch === ".";
+  };
+
+  skipWs();
+  if (pos >= len) return null;
+
+  let firstCmd = true;
+  let totalNumbers = 0;
+
+  while (pos < len) {
+    const cmd = raw[pos]!;
+    const arity = commandArity(cmd);
+    if (arity === -1) {
+      return "Invalid SVG path command syntax in d attribute.";
+    }
+    if (firstCmd && cmd !== "M" && cmd !== "m") {
+      return "SVG path d attribute must begin with moveto (M/m).";
+    }
+    firstCmd = false;
+    pos += 1;
+    skipWs();
+
+    if (arity === 0) {
+      continue;
+    }
+
+    let tuples = 0;
+    while (pos < len) {
+      if (tuples > 0) {
+        const beforeSep = pos;
+        skipCommaWs();
+        if (!canStartNumber()) {
+          // Trailing comma before next command is invalid in SVG Path BNF.
+          if (raw.slice(beforeSep, pos).includes(",")) {
+            return "Malformed trailing comma in SVG path d attribute.";
+          }
+          break;
+        }
+      }
+
+      for (let slot = 0; slot < arity; slot += 1) {
+        if (slot > 0) skipCommaWs();
+        if ((cmd === "A" || cmd === "a") && (slot === 3 || slot === 4)) {
+          if (!readArcFlag()) {
+            return "Invalid arc flag in SVG path d attribute.";
+          }
+        } else {
+          const val = readNumber();
+          if (val === null) {
+            return "Invalid numeric coordinate in SVG path d attribute.";
+          }
+          if ((cmd === "A" || cmd === "a") && (slot === 0 || slot === 1) && val < 0) {
+            return "Negative arc radius in SVG path d attribute.";
+          }
+        }
+        totalNumbers += 1;
+        if (totalNumbers > MAX_PATH_NUMBERS) {
+          return `SVG path d exceeds maximum coordinate count (${MAX_PATH_NUMBERS}).`;
+        }
+      }
+      tuples += 1;
+      skipWs();
+      if (pos < len && commandArity(raw[pos]!) !== -1) {
+        break;
+      }
+    }
+
+    if (tuples === 0) {
+      return `SVG path command '${cmd}' missing required coordinate arguments.`;
+    }
+  }
+
+  return null;
+}
+
+function validatePointsData(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^[0-9eE.+\-,\s]+$/.test(trimmed)) {
+    return "Invalid characters in SVG points attribute.";
+  }
+  const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+  if (tokens.length > MAX_POINTS_NUMBERS) {
+    return `SVG points exceeds maximum coordinate count (${MAX_POINTS_NUMBERS}).`;
+  }
+  if (tokens.length % 2 !== 0) {
+    return "SVG points attribute must contain coordinate pairs.";
+  }
+  for (const tok of tokens) {
+    if (!STRICT_NUMBER_REGEX.test(tok)) {
+      return "Invalid numeric value in SVG points attribute.";
+    }
+    const n = Number.parseFloat(tok);
+    if (!Number.isFinite(n) || Math.abs(n) > MAX_COORD_MAGNITUDE) {
+      return "SVG points coordinate exceeds safe bounds.";
+    }
+  }
+  return null;
 }
 
 function decodeXmlEntities(raw: string): { ok: true; value: string } | { ok: false; error: string } {
@@ -236,7 +581,7 @@ function decodeXmlEntities(raw: string): { ok: true; value: string } | { ok: fal
     if (entity === "apos") return "'";
     if (entity.startsWith("#x") || entity.startsWith("#X")) {
       const code = Number.parseInt(entity.slice(2), 16);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) {
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
         error = "Invalid hexadecimal XML character reference.";
         return "";
       }
@@ -244,7 +589,7 @@ function decodeXmlEntities(raw: string): { ok: true; value: string } | { ok: fal
     }
     if (entity.startsWith("#")) {
       const code = Number.parseInt(entity.slice(1), 10);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) {
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
         error = "Invalid decimal XML character reference.";
         return "";
       }
@@ -282,14 +627,34 @@ function parseOpacityValue(raw: string | undefined): number | null {
   return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : NaN;
 }
 
-function parseNonNegativePx(raw: string | undefined, fallback: number): number | null {
+function parseNonNegativePx(raw: string | undefined): number | null {
   if (raw === undefined) return null;
   const trimmed = raw.trim().toLowerCase();
   const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt)?$/i.exec(trimmed);
   if (!match) return NaN;
   const val = Number.parseFloat(match[1]!);
   if (!Number.isFinite(val) || val < 0) return NaN;
-  return match[2] === "pt" ? val * (4 / 3) : val || fallback;
+  return match[2] === "pt" ? val * (4 / 3) : val;
+}
+
+function parseLengthToken(
+  raw: string,
+  options: { allowPercent: boolean; allowNegative: boolean; allowRelativeFontUnits?: boolean },
+): { value: number; unit: string } | null {
+  const trimmed = raw.trim().toLowerCase();
+  const unitRe = options.allowRelativeFontUnits
+    ? options.allowPercent
+      ? "(px|pt|em|rem|%)?"
+      : "(px|pt|em|rem)?"
+    : options.allowPercent
+      ? "(px|pt|%)?"
+      : "(px|pt)?";
+  const match = new RegExp(`^([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?)${unitRe}$`, "i").exec(trimmed);
+  if (!match) return null;
+  const val = Number.parseFloat(match[1]!);
+  if (!Number.isFinite(val) || Math.abs(val) > MAX_COORD_MAGNITUDE) return null;
+  if (!options.allowNegative && val < 0) return null;
+  return { value: val, unit: (match[2] ?? "px").toLowerCase() };
 }
 
 function parseFontSizePx(raw: string | undefined, inheritedPx: number): number | null {
@@ -299,7 +664,7 @@ function parseFontSizePx(raw: string | undefined, inheritedPx: number): number |
   if (!match) return NaN;
   const value = Number.parseFloat(match[1]!);
   const unit = (match[2] ?? "px").toLowerCase();
-  if (!Number.isFinite(value) || value < 0) return NaN;
+  if (!Number.isFinite(value) || value < 0 || value > MAX_CANVAS_DIM) return NaN;
   if (unit === "px") return value;
   if (unit === "pt") return value * (4 / 3);
   if (unit === "em") return value * inheritedPx;
@@ -308,76 +673,101 @@ function parseFontSizePx(raw: string | undefined, inheritedPx: number): number |
   return NaN;
 }
 
-/**
- * Extracts effective opacity alpha (0..1) of a CSS/SVG color value.
- * Supports hex (#rgb, #rgba, #rrggbb, #rrggbbaa), CSS Color 3 & 4 rgb/rgba/hsl/hsla
- * (comma and slash syntax, scientific notation), transparent, none, named colors, and local url(#id).
- * Returns NaN for unrecognized functional color expressions.
- */
-function parseColorAlpha(colorRaw: string): number {
-  const c = colorRaw.trim().toLowerCase();
-  if (c === "none" || c === "transparent") return 0;
-  if (LOCAL_URL_REGEX.test(colorRaw.trim())) return 1;
-  if (/^[a-z]{3,20}$/.test(c)) return 1;
+function isValidColorChannel(token: string, mode: "rgb" | "hue" | "pct"): boolean {
+  const t = token.trim().toLowerCase();
+  if (mode === "rgb") {
+    const inner = t.endsWith("%") ? t.slice(0, -1) : t;
+    return STRICT_NUMBER_REGEX.test(inner) && Number.isFinite(Number.parseFloat(inner));
+  }
+  if (mode === "hue") {
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i.exec(t);
+    return m !== null && Number.isFinite(Number.parseFloat(m[1]!));
+  }
+  if (!t.endsWith("%")) return false;
+  const inner = t.slice(0, -1);
+  return STRICT_NUMBER_REGEX.test(inner) && Number.isFinite(Number.parseFloat(inner));
+}
 
-  const hex3 = /^#[0-9a-f]{3}$/.exec(c);
-  if (hex3) return 1;
-  const hex6 = /^#[0-9a-f]{6}$/.exec(c);
-  if (hex6) return 1;
+/**
+ * Extracts effective opacity alpha (0..1) of a strictly validated CSS/SVG color value.
+ * Supports hex (#rgb, #rgba, #rrggbb, #rrggbbaa), CSS Color 3 & 4 rgb/rgba/hsl/hsla
+ * (with validated channel syntax), transparent, none, exact CSS3/SVG1.1 named colors,
+ * and (when allowUrlRef is true) local url(#id) paint servers.
+ * Returns NaN for any unrecognized or ambiguous syntax (including inherit/currentcolor).
+ */
+function parseColorAlpha(colorRaw: string, allowUrlRef = true): number {
+  const trimmed = colorRaw.trim();
+  const c = trimmed.toLowerCase();
+  if (c === "none" || c === "transparent") return 0;
+  if (allowUrlRef && LOCAL_URL_REGEX.test(trimmed)) return 1;
+  if (SVG_NAMED_COLORS.has(c)) return 1;
+
+  if (/^#[0-9a-f]{3}$/.test(c) || /^#[0-9a-f]{6}$/.test(c)) return 1;
   const hex4 = /^#([0-9a-f]{4})$/.exec(c);
   if (hex4) return Number.parseInt(hex4[1]!.slice(3, 4), 16) / 15;
   const hex8 = /^#([0-9a-f]{8})$/.exec(c);
   if (hex8) return Number.parseInt(hex8[1]!.slice(6, 8), 16) / 255;
 
-  // CSS Color 4 slash syntax: rgb(r g b / alpha) or hsl(h s l / alpha)
-  const slashFn = /^(?:rgba?|hsla?)\(([^/)]+)\/\s*([^)]+)\)$/.exec(c);
-  if (slashFn) {
-    const alpha = parseOpacityValue(slashFn[2]);
+  const fnMatch = /^(rgba?|hsla?)\(([^()]+)\)$/.exec(c);
+  if (!fnMatch) return NaN;
+  const fn = fnMatch[1]!;
+  const isRgb = fn.startsWith("rgb");
+  const body = fnMatch[2]!.trim();
+
+  const validateTriple = (ch: readonly string[]): boolean => {
+    if (ch.length !== 3) return false;
+    if (isRgb) {
+      return isValidColorChannel(ch[0]!, "rgb") && isValidColorChannel(ch[1]!, "rgb") && isValidColorChannel(ch[2]!, "rgb");
+    }
+    return isValidColorChannel(ch[0]!, "hue") && isValidColorChannel(ch[1]!, "pct") && isValidColorChannel(ch[2]!, "pct");
+  };
+
+  if (body.includes("/")) {
+    const slashParts = body.split("/");
+    if (slashParts.length !== 2) return NaN;
+    const channels = slashParts[0]!.trim().split(/\s+/).filter(Boolean);
+    if (!validateTriple(channels)) return NaN;
+    const alpha = parseOpacityValue(slashParts[1]);
     return alpha === null ? NaN : alpha;
   }
 
-  // Comma syntax: rgb(r,g,b) or rgb(r,g,b,a) or rgba/hsl/hsla
-  const commaFn = /^(?:rgba?|hsla?)\(([^)]+)\)$/.exec(c);
-  if (commaFn) {
-    const parts = commaFn[1]!.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length === 3) return 1;
+  if (body.includes(",")) {
+    const parts = body.split(",").map((p) => p.trim());
+    if (parts.some((p) => p.length === 0)) return NaN;
+    if (parts.length === 3) {
+      return validateTriple(parts) ? 1 : NaN;
+    }
     if (parts.length === 4) {
+      if (!validateTriple(parts.slice(0, 3))) return NaN;
       const alpha = parseOpacityValue(parts[3]);
       return alpha === null ? NaN : alpha;
     }
-    // Space syntax without slash (3 channels): rgb(0 0 0)
-    const spaceParts = commaFn[1]!.trim().split(/\s+/).filter(Boolean);
-    if (spaceParts.length === 3) return 1;
     return NaN;
   }
 
+  const spaceParts = body.split(/\s+/).filter(Boolean);
+  if (spaceParts.length === 3) {
+    return validateTriple(spaceParts) ? 1 : NaN;
+  }
   return NaN;
 }
 
-function validateCanvasBounds(tag: string, name: string, value: string): string | null {
-  if (tag === "svg" && (name === "width" || name === "height")) {
-    const parsed = parseNonNegativePx(value, 0);
-    if (parsed !== null && (Number.isNaN(parsed) || parsed <= 0 || parsed > MAX_CANVAS_DIM)) {
-      return `SVG ${name} exceeds safe canvas bounds (1..${MAX_CANVAS_DIM}).`;
-    }
+function parseViewBox(raw: string): ViewBoxRect | null {
+  const parts = raw.trim().split(/[\s,]+/).filter(Boolean);
+  if (parts.length !== 4 || parts.some((p) => !STRICT_NUMBER_REGEX.test(p))) {
+    return null;
   }
-  if (tag === "svg" && name === "viewBox") {
-    const parts = value.trim().split(/[\s,]+/).filter(Boolean);
-    if (parts.length !== 4 || parts.some((p) => !STRICT_NUMBER_REGEX.test(p))) {
-      return "Invalid SVG viewBox format.";
-    }
-    const nums = parts.map((p) => Number.parseFloat(p));
-    if (
-      nums.some((n) => !Number.isFinite(n) || Math.abs(n) > MAX_COORD_MAGNITUDE) ||
-      nums[2]! <= 0 ||
-      nums[3]! <= 0 ||
-      nums[2]! > MAX_COORD_MAGNITUDE ||
-      nums[3]! > MAX_COORD_MAGNITUDE
-    ) {
-      return "SVG viewBox dimensions out of safe bounds.";
-    }
+  const nums = parts.map((p) => Number.parseFloat(p));
+  if (
+    nums.some((n) => !Number.isFinite(n) || Math.abs(n) > MAX_COORD_MAGNITUDE) ||
+    nums[2]! <= 0 ||
+    nums[3]! <= 0 ||
+    nums[2]! > MAX_COORD_MAGNITUDE ||
+    nums[3]! > MAX_COORD_MAGNITUDE
+  ) {
+    return null;
   }
-  return null;
+  return { minX: nums[0]!, minY: nums[1]!, width: nums[2]!, height: nums[3]! };
 }
 
 function validateAttributeValue(tag: string, name: string, value: string): string | null {
@@ -400,31 +790,170 @@ function validateAttributeValue(tag: string, name: string, value: string): strin
   if (trimmed.includes("\\")) {
     return "Backslash escape sequences are forbidden in SVG attributes.";
   }
-
   if (DANGEROUS_URI_REGEX.test(trimmed)) {
     return "Disallowed URI scheme in SVG attribute.";
   }
-
   if (/\burl\s*\(/i.test(trimmed)) {
     if (!URL_LOCAL_REF_ATTRS.has(name) || !LOCAL_URL_REGEX.test(trimmed)) {
       return "Disallowed url(...) reference; only local url(#id) is permitted on fill, stroke, or clip-path.";
     }
   }
-
   if (/\bexpression\s*\(/i.test(trimmed)) {
     return "Disallowed expression() in SVG attribute.";
   }
 
-  if (name === "id" && !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(trimmed)) {
-    return "Invalid SVG id syntax.";
+  if (name === "id") {
+    return SVG_ID_REGEX.test(trimmed) ? null : "Invalid SVG id syntax.";
   }
 
-  const canvasErr = validateCanvasBounds(tag, name, trimmed);
-  if (canvasErr) return canvasErr;
+  if (name === "viewBox") {
+    if (tag !== "svg") return "viewBox is only allowed on root <svg>.";
+    return parseViewBox(trimmed) ? null : "Invalid SVG viewBox format or bounds.";
+  }
 
-  if (name === "transform") {
+  if (name === "width" || name === "height") {
+    if (tag === "svg") {
+      const parsed = parseNonNegativePx(trimmed);
+      if (parsed === null || Number.isNaN(parsed) || parsed <= 0 || parsed > MAX_CANVAS_DIM) {
+        return `SVG ${name} exceeds safe canvas bounds (1..${MAX_CANVAS_DIM}).`;
+      }
+      return null;
+    }
+    return parseLengthToken(trimmed, { allowPercent: true, allowNegative: false })
+      ? null
+      : `Invalid SVG ${name} attribute syntax.`;
+  }
+
+  if (name === "d") {
+    return validatePathData(trimmed);
+  }
+
+  if (name === "points") {
+    return validatePointsData(trimmed);
+  }
+
+  if (name === "transform" || name === "gradientTransform") {
     const parsed = parseTransformChain(trimmed);
-    if (!parsed.ok) return parsed.error;
+    return parsed.ok ? null : parsed.error;
+  }
+
+  if (name === "clip-path") {
+    if (trimmed.toLowerCase() === "none" || LOCAL_URL_REGEX.test(trimmed)) {
+      return null;
+    }
+    return "Invalid SVG clip-path attribute syntax.";
+  }
+
+  if (name === "fill" || name === "stroke") {
+    return Number.isNaN(parseColorAlpha(trimmed, true)) ? `Invalid SVG ${name} color syntax.` : null;
+  }
+
+  if (name === "stop-color") {
+    return Number.isNaN(parseColorAlpha(trimmed, false)) ? "Invalid SVG stop-color syntax." : null;
+  }
+
+  if (name === "opacity" || name === "fill-opacity" || name === "stroke-opacity" || name === "stop-opacity") {
+    const op = parseOpacityValue(trimmed);
+    return op === null || Number.isNaN(op) ? `Invalid SVG ${name} value.` : null;
+  }
+
+  if (name === "offset") {
+    if (trimmed.endsWith("%")) {
+      const inner = trimmed.slice(0, -1).trim();
+      if (!STRICT_NUMBER_REGEX.test(inner)) return "Invalid SVG stop offset percentage.";
+      const pct = Number.parseFloat(inner);
+      return Number.isFinite(pct) && pct >= 0 && pct <= 100 ? null : "SVG stop offset out of range (0%..100%).";
+    }
+    if (!STRICT_NUMBER_REGEX.test(trimmed)) return "Invalid SVG stop offset number.";
+    const num = Number.parseFloat(trimmed);
+    return Number.isFinite(num) && num >= 0 && num <= 1 ? null : "SVG stop offset out of range (0..1).";
+  }
+
+  if (name === "x" || name === "y") {
+    const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+    if (tokens.length === 0) return `Empty SVG ${name} attribute.`;
+    const maxTokens = tag === "text" || tag === "tspan" ? 64 : 1;
+    if (tokens.length > maxTokens) return `Too many coordinates in SVG ${name} attribute.`;
+    for (const tok of tokens) {
+      if (!parseLengthToken(tok, { allowPercent: true, allowNegative: true, allowRelativeFontUnits: true })) {
+        return `Invalid coordinate in SVG ${name} attribute.`;
+      }
+    }
+    return null;
+  }
+
+  if (name === "cx" || name === "cy" || name === "x1" || name === "y1" || name === "x2" || name === "y2") {
+    return parseLengthToken(trimmed, { allowPercent: true, allowNegative: true, allowRelativeFontUnits: true })
+      ? null
+      : `Invalid SVG ${name} coordinate syntax.`;
+  }
+
+  if (name === "r" || name === "rx" || name === "ry") {
+    return parseLengthToken(trimmed, { allowPercent: true, allowNegative: false, allowRelativeFontUnits: true })
+      ? null
+      : `Invalid SVG ${name} radius syntax.`;
+  }
+
+  if (name === "stroke-width") {
+    return parseLengthToken(trimmed, { allowPercent: true, allowNegative: false, allowRelativeFontUnits: true })
+      ? null
+      : "Invalid SVG stroke-width syntax.";
+  }
+
+  if (name === "stroke-dasharray") {
+    if (trimmed.toLowerCase() === "none") return null;
+    const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+    if (tokens.length === 0 || tokens.length > 64) return "Invalid SVG stroke-dasharray length.";
+    for (const tok of tokens) {
+      if (!parseLengthToken(tok, { allowPercent: true, allowNegative: false, allowRelativeFontUnits: true })) {
+        return "Invalid SVG stroke-dasharray value.";
+      }
+    }
+    return null;
+  }
+
+  if (name === "font-family") {
+    return FONT_FAMILY_REGEX.test(trimmed) ? null : "Invalid SVG font-family syntax.";
+  }
+
+  if (name === "font-size") {
+    const parsed = parseFontSizePx(trimmed, ROOT_FONT_SIZE_PX);
+    return parsed === null || Number.isNaN(parsed) ? "Invalid SVG font-size syntax." : null;
+  }
+
+  if (name === "font-weight") {
+    const lower = trimmed.toLowerCase();
+    if (FONT_WEIGHT_KEYWORDS.has(lower)) return null;
+    if (STRICT_NUMBER_REGEX.test(lower)) {
+      const n = Number.parseFloat(lower);
+      if (Number.isFinite(n) && n >= 1 && n <= 1000) return null;
+    }
+    return "Invalid SVG font-weight value.";
+  }
+
+  if (name === "letter-spacing") {
+    if (trimmed.toLowerCase() === "normal") return null;
+    const parsed = parseLengthToken(trimmed, {
+      allowPercent: false,
+      allowNegative: true,
+      allowRelativeFontUnits: true,
+    });
+    if (!parsed) return "Invalid SVG letter-spacing syntax.";
+    const approxPx =
+      parsed.unit === "em" || parsed.unit === "rem"
+        ? parsed.value * ROOT_FONT_SIZE_PX
+        : parsed.unit === "pt"
+          ? parsed.value * (4 / 3)
+          : parsed.value;
+    if (approxPx < -2 || approxPx > 50) {
+      return "SVG letter-spacing outside safe readable bounds (-2px..50px).";
+    }
+    return null;
+  }
+
+  const allowedEnum = ENUM_ATTR_VALUES[name];
+  if (allowedEnum) {
+    return allowedEnum.has(trimmed) ? null : `Invalid SVG ${name} enum value.`;
   }
 
   return null;
@@ -447,11 +976,41 @@ function serializeNode(node: SvgElementNode): string {
   return `${openTag}${inner}</${node.tag}>`;
 }
 
+function resolveCoordTokens(raw: string | undefined, axisSpan: number | null, fontSizePx: number): number[] {
+  if (raw === undefined) return [0];
+  const tokens = raw.trim().split(/[\s,]+/).filter(Boolean);
+  const out: number[] = [];
+  for (const tok of tokens) {
+    const parsed = parseLengthToken(tok, {
+      allowPercent: true,
+      allowNegative: true,
+      allowRelativeFontUnits: true,
+    });
+    if (!parsed) return [NaN];
+    if (parsed.unit === "%") {
+      out.push(axisSpan !== null ? (parsed.value / 100) * axisSpan : parsed.value);
+    } else if (parsed.unit === "em") {
+      out.push(parsed.value * fontSizePx);
+    } else if (parsed.unit === "rem") {
+      out.push(parsed.value * ROOT_FONT_SIZE_PX);
+    } else if (parsed.unit === "pt") {
+      out.push(parsed.value * (4 / 3));
+    } else {
+      out.push(parsed.value);
+    }
+  }
+  return out.length > 0 ? out : [0];
+}
+
 /**
  * Strict cleanroom static SVG parser and re-serializer implementing SCHEMA.md Section 4 (`cave.svg.v1`).
  * Never throws on user input; always returns `{ ok: false, error }` for invalid/hostile SVGs.
  */
 export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
+  if (!rawInput.isWellFormed()) {
+    return { ok: false, error: "SVG contains ill-formed UTF-16 surrogate code units." };
+  }
+
   const input = rawInput.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let strippedComments = 0;
   let strippedPis = 0;
@@ -469,6 +1028,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
   const len = input.length;
   let elementCount = 0;
   let root: SvgElementNode | null = null;
+  const seenIds = new Set<string>();
   const stack: Array<{ node: SvgElementNode | null; tagName: string; stripped: boolean }> = [];
 
   const skipWhitespace = (): void => {
@@ -498,7 +1058,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
         try {
           cleaned = sanitizeTextField(decoded.value, { multiline: true, maxLength: 65536 });
         } catch {
-          return { ok: false, error: "SVG text node exceeds maximum allowed size." };
+          return { ok: false, error: "SVG text node exceeds maximum allowed size or is ill-formed." };
         }
         strippedInvisibleTotal += cleaned.strippedInvisibleCount;
         if (current.node.tag === "text" || current.node.tag === "tspan") {
@@ -597,7 +1157,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
       try {
         cleanedAttr = sanitizeTextField(decodedAttr.value, { multiline: false, maxLength: maxAttrLen });
       } catch {
-        return { ok: false, error: `SVG attribute "${attrName}" exceeds maximum length.` };
+        return { ok: false, error: `SVG attribute "${attrName}" exceeds maximum length or is ill-formed.` };
       }
       strippedInvisibleTotal += cleanedAttr.strippedInvisibleCount;
 
@@ -629,12 +1189,26 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
       if (attrErr) return { ok: false, error: attrErr };
     }
 
+    if (attrs.has("id")) {
+      const idVal = attrs.get("id")!;
+      if (seenIds.has(idVal)) {
+        return { ok: false, error: "Duplicate SVG id attribute." };
+      }
+      seenIds.add(idVal);
+    }
+
     if (stack.length === 0) {
       if (root !== null) return { ok: false, error: "SVG must contain exactly one root <svg> element." };
       if (tagName !== "svg") return { ok: false, error: "SVG root element must be <svg>." };
       attrs.set("xmlns", SVG_NS);
     } else if (tagName === "svg") {
       return { ok: false, error: "Nested <svg> elements are not permitted in cave.svg.v1." };
+    } else {
+      const parentTag = parentEntry?.node?.tag;
+      const allowedParents = ALLOWED_PARENTS[tagName];
+      if (!parentTag || !allowedParents || !allowedParents.has(parentTag)) {
+        return { ok: false, error: `SVG element <${tagName}> is not permitted inside <${parentTag ?? "root"}>.` };
+      }
     }
 
     const node: SvgElementNode = { tag: tagName, attrs, children: [] };
@@ -652,41 +1226,102 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
   if (stack.length > 0) return { ok: false, error: "Unclosed SVG element." };
   if (!root) return { ok: false, error: "Empty SVG document: root <svg> element is required." };
 
-  // Collect gradient visibility map so <text fill="url(#zeroAlphaGrad)"> cannot hide text.
+  // Collect paint server (gradient) IDs, clipPath IDs, and invisible gradients across entire AST (supports forward refs).
+  const definedGradientIds = new Set<string>();
+  const definedClipPathIds = new Set<string>();
   const invisiblePaintIds = new Set<string>();
-  function collectGradients(node: SvgElementNode): void {
-    if ((node.tag === "linearGradient" || node.tag === "radialGradient") && node.attrs.has("id")) {
+  const attributeText: string[] = [];
+
+  function collectDefinitions(node: SvgElementNode): void {
+    const idAttr = node.attrs.get("id");
+    if (idAttr) {
+      attributeText.push(idAttr);
+      const foldedId = idAttr.replace(/[_-]+/g, " ").trim();
+      if (foldedId && foldedId !== idAttr) attributeText.push(foldedId);
+    }
+    const fontFamilyAttr = node.attrs.get("font-family");
+    if (fontFamilyAttr) {
+      attributeText.push(fontFamilyAttr);
+      const foldedFont = fontFamilyAttr.replace(/[_-]+/g, " ").trim();
+      if (foldedFont && foldedFont !== fontFamilyAttr) attributeText.push(foldedFont);
+    }
+
+    if ((node.tag === "linearGradient" || node.tag === "radialGradient") && idAttr) {
+      definedGradientIds.add(idAttr);
       const stops = node.children.filter((c): c is SvgElementNode => typeof c !== "string" && c.tag === "stop");
       if (stops.length === 0) {
-        invisiblePaintIds.add(node.attrs.get("id")!);
+        invisiblePaintIds.add(idAttr);
       } else {
         const allHidden = stops.every((s) => {
           const stopOp = parseOpacityValue(s.attrs.get("stop-opacity")) ?? 1;
-          const stopColorAlpha = s.attrs.has("stop-color") ? parseColorAlpha(s.attrs.get("stop-color")!) : 1;
+          const stopColorAlpha = s.attrs.has("stop-color") ? parseColorAlpha(s.attrs.get("stop-color")!, false) : 1;
           return Number.isNaN(stopOp) || Number.isNaN(stopColorAlpha) || stopOp * stopColorAlpha < 0.05;
         });
-        if (allHidden) invisiblePaintIds.add(node.attrs.get("id")!);
+        if (allHidden) invisiblePaintIds.add(idAttr);
       }
+    } else if (node.tag === "clipPath" && idAttr) {
+      definedClipPathIds.add(idAttr);
     }
+
     for (const child of node.children) {
-      if (typeof child !== "string") collectGradients(child);
+      if (typeof child !== "string") collectDefinitions(child);
     }
   }
-  collectGradients(root);
+  collectDefinitions(root);
 
-  // Pass 2: verify visibility invariants across all <text>/<tspan> nodes, forbid text inside
-  // <defs>/<clipPath>, compose full 2D affine transforms, and extract logical document-order text.
+  // Compute root viewport scaling factor (capped at MAX_ASSUMED_RENDER_DIM to match CSS max-width: 100%).
+  const viewBox = root.attrs.has("viewBox") ? parseViewBox(root.attrs.get("viewBox")!) : null;
+  let rootScale = 1;
+  if (viewBox) {
+    const rootW = root.attrs.has("width") ? parseNonNegativePx(root.attrs.get("width")) : null;
+    const rootH = root.attrs.has("height") ? parseNonNegativePx(root.attrs.get("height")) : null;
+    if (rootW !== null && rootH !== null && rootW > 0 && rootH > 0) {
+      const cappedW = Math.min(rootW, MAX_ASSUMED_RENDER_DIM);
+      const cappedH = Math.min(rootH, MAX_ASSUMED_RENDER_DIM);
+      rootScale = Math.min(cappedW / viewBox.width, cappedH / viewBox.height);
+    } else {
+      rootScale = Math.min(1, MAX_ASSUMED_RENDER_DIM / Math.max(viewBox.width, viewBox.height));
+    }
+  }
+
+  // Pass 2: verify url(#id) referential integrity, visibility invariants across all <text>/<tspan>,
+  // forbid clip-path on text or its ancestors, compose full 2D affine transforms, and extract logical text.
   const visibleText: string[] = [];
 
-  function inspectTextVisibility(
+  function inspectNode(
     node: SvgElementNode,
     inherited: EffectiveStyle,
     inNonRenderedContainer: boolean,
     activeTextBuffer: string[] | null,
   ): string | null {
+    // Verify url(#id) paint & clipPath target types strictly exist.
+    for (const paintAttr of ["fill", "stroke"] as const) {
+      const val = node.attrs.get(paintAttr);
+      if (val) {
+        const ref = LOCAL_URL_REGEX.exec(val.trim());
+        if (ref && !definedGradientIds.has(ref[1]!)) {
+          return `Dangling or non-gradient url(#id) reference on SVG ${paintAttr}.`;
+        }
+      }
+    }
+    const clipAttr = node.attrs.get("clip-path");
+    let hasActiveClip = false;
+    if (clipAttr && clipAttr.trim().toLowerCase() !== "none") {
+      const ref = LOCAL_URL_REGEX.exec(clipAttr.trim());
+      if (!ref || !definedClipPathIds.has(ref[1]!)) {
+        return "Dangling or invalid url(#id) reference on SVG clip-path.";
+      }
+      hasActiveClip = true;
+    }
+
     const insideNonRendered = inNonRenderedContainer || NON_RENDERED_CONTAINERS.has(node.tag);
     if (insideNonRendered && (node.tag === "text" || node.tag === "tspan")) {
-      return "Hidden SVG text rejected: <text>/<tspan> is forbidden inside <defs> or <clipPath>.";
+      return "Hidden SVG text rejected: <text>/<tspan> is forbidden inside non-rendered containers.";
+    }
+
+    const nextInsideClip = inherited.insideClipPath || hasActiveClip;
+    if (nextInsideClip && (node.tag === "text" || node.tag === "tspan")) {
+      return "Hidden SVG text rejected: clip-path is not permitted on text or its ancestors.";
     }
 
     const rawOpacity = parseOpacityValue(node.attrs.get("opacity"));
@@ -698,10 +1333,27 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
     const rawStrokeOpacity = parseOpacityValue(node.attrs.get("stroke-opacity"));
     if (rawStrokeOpacity !== null && Number.isNaN(rawStrokeOpacity)) return "Invalid stroke-opacity attribute on SVG element.";
 
-    const rawStrokeWidth = node.attrs.has("stroke-width")
-      ? parseNonNegativePx(node.attrs.get("stroke-width"), 0)
-      : null;
-    if (rawStrokeWidth !== null && Number.isNaN(rawStrokeWidth)) return "Invalid stroke-width attribute on SVG element.";
+    let rawStrokeWidth: number | null = null;
+    if (node.attrs.has("stroke-width")) {
+      const parsedSw = parseLengthToken(node.attrs.get("stroke-width")!, {
+        allowPercent: true,
+        allowNegative: false,
+        allowRelativeFontUnits: true,
+      });
+      if (!parsedSw) return "Invalid stroke-width attribute on SVG element.";
+      if (parsedSw.unit === "%") {
+        const span = viewBox ? Math.hypot(viewBox.width, viewBox.height) / Math.SQRT2 : 100;
+        rawStrokeWidth = (parsedSw.value / 100) * span;
+      } else if (parsedSw.unit === "em") {
+        rawStrokeWidth = parsedSw.value * inherited.fontSize;
+      } else if (parsedSw.unit === "rem") {
+        rawStrokeWidth = parsedSw.value * ROOT_FONT_SIZE_PX;
+      } else if (parsedSw.unit === "pt") {
+        rawStrokeWidth = parsedSw.value * (4 / 3);
+      } else {
+        rawStrokeWidth = parsedSw.value;
+      }
+    }
 
     const rawFontSize = parseFontSizePx(node.attrs.get("font-size"), inherited.fontSize);
     if (rawFontSize !== null && Number.isNaN(rawFontSize)) return "Invalid font-size attribute on SVG element.";
@@ -711,6 +1363,13 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
       const parsed = parseTransformChain(node.attrs.get("transform")!);
       if (!parsed.ok) return parsed.error;
       nextMatrix = multiplyMatrices(inherited.matrix, parsed.matrix);
+      if (
+        !nextMatrix.every(Number.isFinite) ||
+        Math.abs(nextMatrix[4]) > MAX_COORD_MAGNITUDE ||
+        Math.abs(nextMatrix[5]) > MAX_COORD_MAGNITUDE
+      ) {
+        return "Hidden SVG content rejected: composed transform translation exceeds bounds.";
+      }
       if (minScaleOfMatrix(nextMatrix) < 0.1) {
         return "Hidden SVG content rejected: composed transform scale < 0.1.";
       }
@@ -725,18 +1384,33 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
       fill: node.attrs.get("fill") ?? inherited.fill,
       stroke: node.attrs.get("stroke") ?? inherited.stroke,
       matrix: nextMatrix,
+      insideClipPath: nextInsideClip,
     };
 
     if (node.tag === "text" || node.tag === "tspan") {
-      for (const coordAttr of ["x", "y"] as const) {
-        const rawCoord = node.attrs.get(coordAttr);
-        if (rawCoord !== undefined) {
-          const firstToken = rawCoord.trim().split(/[\s,]+/)[0] ?? "";
-          if (STRICT_NUMBER_REGEX.test(firstToken)) {
-            const val = Number.parseFloat(firstToken);
-            if (!Number.isFinite(val) || Math.abs(val) > MAX_COORD_MAGNITUDE) {
-              return "Hidden SVG text rejected: off-canvas coordinate exceeds bounds.";
-            }
+      const xs = resolveCoordTokens(node.attrs.get("x"), viewBox?.width ?? null, current.fontSize);
+      const ys = resolveCoordTokens(node.attrs.get("y"), viewBox?.height ?? null, current.fontSize);
+      const pairCount = Math.max(xs.length, ys.length);
+      for (let i = 0; i < pairCount; i += 1) {
+        const px = xs[Math.min(i, xs.length - 1)]!;
+        const py = ys[Math.min(i, ys.length - 1)]!;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) {
+          return "Hidden SVG text rejected: invalid text coordinate.";
+        }
+        const [tx, ty] = transformPoint(current.matrix, px, py);
+        if (!Number.isFinite(tx) || !Number.isFinite(ty) || Math.abs(tx) > MAX_COORD_MAGNITUDE || Math.abs(ty) > MAX_COORD_MAGNITUDE) {
+          return "Hidden SVG text rejected: off-canvas coordinate exceeds bounds.";
+        }
+        if (viewBox) {
+          const marginX = Math.max(viewBox.width * 0.25, 32);
+          const marginY = Math.max(viewBox.height * 0.25, 32);
+          if (
+            tx < viewBox.minX - marginX ||
+            tx > viewBox.minX + viewBox.width + marginX ||
+            ty < viewBox.minY - marginY ||
+            ty > viewBox.minY + viewBox.height + marginY
+          ) {
+            return "Hidden SVG text rejected: transformed text position lies outside viewBox.";
           }
         }
       }
@@ -747,8 +1421,11 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
 
     for (const child of node.children) {
       if (typeof child === "string") {
-        if ((node.tag === "text" || node.tag === "tspan") && child.trim().length > 0) {
-          const composedScale = minScaleOfMatrix(current.matrix);
+        if (child.trim().length > 0) {
+          if (node.tag !== "text" && node.tag !== "tspan") {
+            return "Unexpected character data inside non-text SVG element.";
+          }
+          const composedScale = minScaleOfMatrix(current.matrix) * rootScale;
           const effectiveFontSize = current.fontSize * composedScale;
           if (effectiveFontSize < 4) {
             return "Hidden SVG text rejected: effective font-size < 4.";
@@ -758,7 +1435,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
           const fillAlpha =
             fillRefMatch && invisiblePaintIds.has(fillRefMatch[1]!)
               ? 0
-              : parseColorAlpha(current.fill);
+              : parseColorAlpha(current.fill, true);
           if (Number.isNaN(fillAlpha)) {
             return "Unsupported SVG fill color syntax on text.";
           }
@@ -767,26 +1444,30 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
           const strokeAlpha =
             strokeRefMatch && invisiblePaintIds.has(strokeRefMatch[1]!)
               ? 0
-              : parseColorAlpha(current.stroke);
+              : parseColorAlpha(current.stroke, true);
           if (Number.isNaN(strokeAlpha)) {
             return "Unsupported SVG stroke color syntax on text.";
           }
 
           const effectiveFillAlpha = current.opacity * current.fillOpacity * fillAlpha;
+          const effectiveStrokeWidth = current.strokeWidth * composedScale;
           const effectiveStrokeVisible =
             current.stroke.trim().toLowerCase() !== "none" &&
-            current.strokeWidth > 0 &&
+            effectiveStrokeWidth >= 1 &&
             current.opacity * current.strokeOpacity * strokeAlpha >= 0.05;
 
           if (effectiveFillAlpha < 0.05 && !effectiveStrokeVisible) {
-            return "Hidden SVG text rejected: effective rendered alpha < 0.05.";
+            return "Hidden SVG text rejected: effective rendered alpha < 0.05 or hairline stroke.";
           }
         }
+        // Structural guarantee: every non-empty text node is always captured into visibleText.
         if (textBuffer !== null) {
           textBuffer.push(child);
+        } else if (child.trim().length > 0) {
+          visibleText.push(child.trim());
         }
       } else {
-        const err = inspectTextVisibility(child, current, insideNonRendered, textBuffer);
+        const err = inspectNode(child, current, insideNonRendered, textBuffer);
         if (err) return err;
       }
     }
@@ -800,7 +1481,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
     return null;
   }
 
-  const visibilityError = inspectTextVisibility(
+  const visibilityError = inspectNode(
     root,
     {
       opacity: 1,
@@ -811,6 +1492,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
       fill: "#000000",
       stroke: "none",
       matrix: IDENTITY_MATRIX,
+      insideClipPath: false,
     },
     false,
     null,
@@ -831,6 +1513,7 @@ export function sanitizeSvg(rawInput: string): SvgSanitizeResult {
     ok: true,
     svg: `${serializeNode(root)}\n`,
     visibleText,
+    attributeText,
     notes,
   };
 }

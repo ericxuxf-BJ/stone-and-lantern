@@ -26,6 +26,7 @@ export interface CaveConfig {
   readonly agentRateMaxSubmissions: number;
   readonly lanternRateWindowHours: number;
   readonly lanternRateMaxSubmissions: number;
+  readonly maxPendingStagingPerHall: number;
   readonly stewardKeyHash: string | null;
   readonly paths: CavePaths;
 }
@@ -138,6 +139,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CaveConfig {
     5,
     "LANTERN_RATE_MAX_SUBMISSIONS",
   );
+  const maxPendingStagingPerHall = parsePositiveInt(
+    env.MAX_PENDING_STAGING_PER_HALL,
+    200,
+    "MAX_PENDING_STAGING_PER_HALL",
+  );
   const stewardKeyHash = parseStewardKeyHash(env.STEWARD_KEY_HASH);
 
   return {
@@ -151,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CaveConfig {
     agentRateMaxSubmissions,
     lanternRateWindowHours,
     lanternRateMaxSubmissions,
+    maxPendingStagingPerHall,
     stewardKeyHash,
     paths: buildCavePaths(dataRoot),
   };

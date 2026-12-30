@@ -9,7 +9,7 @@ import {
 import type { CaveConfig } from "../config/index.js";
 import { ArchiveError, type ArchiveStore, type InnerCaveReadPort } from "../strata/archive-store.js";
 import { utcNowIso } from "../strata/hash-chain.js";
-import type { OpsStore } from "../strata/ops-store.js";
+import { AuthOverloadError, type OpsStore } from "../strata/ops-store.js";
 import { SANCTUARY_ANCHOR_GMT, SANCTUARY_LINK_HEADER } from "../strata/sanctuary-constants.js";
 import type { StagingStore } from "../strata/staging-store.js";
 import {
@@ -22,6 +22,7 @@ import {
   type PostCarvingRemovalCode,
   type StagingStatus,
 } from "../strata/types.js";
+import { resolveClientOrigin } from "./client-origin.js";
 
 function extractBearerToken(headerValue: string | undefined): string | null {
   if (!headerValue) return null;
@@ -38,21 +39,22 @@ function parseNonNegInt(raw: string | undefined, fallback: number, max: number):
 
 const RejectBodySchema = z.object({
   reason_code: z.enum(GATEKEEPER_REASON_CODES),
-  public_note: z.string().trim().min(1).max(280),
+  public_note: z.string().trim().min(1).max(280).refine((s) => s.isWellFormed(), "Ill-formed UTF-16 string."),
 });
 
 const RemoveBodySchema = z.object({
   reason_code: z.enum(POST_CARVING_REMOVAL_CODES),
-  public_note: z.string().trim().min(1).max(280),
+  public_note: z.string().trim().min(1).max(280).refine((s) => s.isWellFormed(), "Ill-formed UTF-16 string."),
 });
 
 const HeartbeatBodySchema = z.object({
-  note: z.string().trim().max(200).optional(),
+  note: z.string().trim().max(200).refine((s) => s.isWellFormed(), "Ill-formed UTF-16 string.").optional(),
 });
 
+// Steward keys may ONLY be bootstrapped locally via `gatekeeper_cli.py bootstrap-key` (never minted remotely over API).
 const IssueKeyBodySchema = z.object({
-  label: z.string().trim().min(1).max(80).default("invited-agent"),
-  role: z.enum(["agent", "steward"]).default("agent"),
+  label: z.string().trim().min(1).max(80).refine((s) => s.isWellFormed(), "Ill-formed UTF-16 string.").default("invited-agent"),
+  role: z.literal("agent").default("agent"),
   rate_window_hours: z.number().int().min(1).max(8760).optional(),
   rate_max_submissions: z.number().int().min(1).max(1000).optional(),
 });
@@ -181,13 +183,26 @@ export function buildApiRouter(deps: {
       if (!token) {
         return c.json({ error: "Missing agent Bearer token." }, 401);
       }
+      const clientOrigin = resolveClientOrigin(c, deps.config.trustedProxyMode);
       const authBucket = `agent:${token.slice(0, 18)}`;
-      if (!deps.ops.checkAuthThrottle(authBucket)) {
+      if (
+        !deps.ops.checkAuthThrottle(authBucket) ||
+        !deps.ops.checkOriginAuthThrottle("agent", clientOrigin)
+      ) {
         return c.json({ error: "Too many failed authentication attempts." }, 429);
       }
-      const verified = await deps.ops.verifyKeyAsync(token, "agent");
+      let verified;
+      try {
+        verified = await deps.ops.verifyKeyAsync(token, "agent");
+      } catch (err) {
+        if (err instanceof AuthOverloadError) {
+          return c.json({ error: "Authentication service temporarily busy." }, 503);
+        }
+        throw err;
+      }
       if (!verified) {
         deps.ops.recordAuthFailure(authBucket);
+        deps.ops.recordOriginAuthFailure("agent", clientOrigin);
         return c.json({ error: "Invalid or revoked agent key." }, 401);
       }
 
@@ -266,13 +281,26 @@ export function buildApiRouter(deps: {
     if (!token) {
       return c.json({ error: "Steward authorization required." }, 401);
     }
+    const clientOrigin = resolveClientOrigin(c, deps.config.trustedProxyMode);
     const authBucket = `steward:${token.slice(0, 18)}`;
-    if (!deps.ops.checkAuthThrottle(authBucket)) {
+    if (
+      !deps.ops.checkAuthThrottle(authBucket) ||
+      !deps.ops.checkOriginAuthThrottle("steward", clientOrigin)
+    ) {
       return c.json({ error: "Too many failed steward authentication attempts." }, 429);
     }
-    const verified = await deps.ops.verifyKeyAsync(token, "steward");
+    let verified;
+    try {
+      verified = await deps.ops.verifyKeyAsync(token, "steward");
+    } catch (err) {
+      if (err instanceof AuthOverloadError) {
+        return c.json({ error: "Authentication service temporarily busy." }, 503);
+      }
+      throw err;
+    }
     if (!verified) {
       deps.ops.recordAuthFailure(authBucket);
+      deps.ops.recordOriginAuthFailure("steward", clientOrigin);
       return c.json({ error: "Invalid or revoked steward key." }, 403);
     }
     await next();
@@ -309,18 +337,41 @@ export function buildApiRouter(deps: {
   });
 
   api.post("/api/steward/staging/:id/approve", (c) => {
+    if (deps.config.caveMode === "quiet_readonly") {
+      return c.json(
+        {
+          ok: false,
+          reason_code: "CAVE_QUIET_READONLY",
+          error: "Staging approvals are paused while CAVE_MODE=quiet_readonly is active.",
+        },
+        503,
+      );
+    }
     const id = c.req.param("id");
     if (!isValidStagingId(id)) {
       return c.json({ error: "Invalid staging id." }, 400);
     }
     const result = deps.pipeline.approveStagingItem(id);
     if (!result.ok) {
-      return c.json({ ok: false, error: result.error }, 409);
+      return c.json(
+        { ok: false, error: result.error, ...(result.reason_code ? { reason_code: result.reason_code } : {}) },
+        result.status ?? 409,
+      );
     }
     return c.json(result, 200);
   });
 
   api.post("/api/steward/staging/:id/reject", async (c) => {
+    if (deps.config.caveMode === "quiet_readonly") {
+      return c.json(
+        {
+          ok: false,
+          reason_code: "CAVE_QUIET_READONLY",
+          error: "Staging rejections are paused while CAVE_MODE=quiet_readonly is active.",
+        },
+        503,
+      );
+    }
     const id = c.req.param("id");
     if (!isValidStagingId(id)) {
       return c.json({ error: "Invalid staging id." }, 400);
@@ -342,11 +393,15 @@ export function buildApiRouter(deps: {
       parsed.data.public_note,
     );
     if (!result.ok) {
-      return c.json({ ok: false, error: result.error }, 409);
+      return c.json(
+        { ok: false, error: result.error, ...(result.reason_code ? { reason_code: result.reason_code } : {}) },
+        result.status ?? 409,
+      );
     }
     return c.json(result, 200);
   });
 
+  // Intentionally permitted even in `quiet_readonly` dormancy so legal/harm/privacy emergency redactions always work.
   api.post("/api/steward/stone/:id/remove", async (c) => {
     const id = c.req.param("id");
     if (!isValidCarvingId(id)) {
@@ -372,6 +427,7 @@ export function buildApiRouter(deps: {
         parsed.data.reason_code as PostCarvingRemovalCode,
         parsed.data.public_note,
       );
+      deps.staging.redactPublishedItem(id);
       deps.ops.updateHeartbeat(`Recorded narrow post-carving removal for ${id}.`);
       return c.json({ ok: true, log }, 200);
     } catch (err) {
@@ -384,6 +440,7 @@ export function buildApiRouter(deps: {
     }
   });
 
+  // Intentionally permitted in `quiet_readonly` so the steward can update honest dormancy notes.
   api.post("/api/steward/heartbeat", async (c) => {
     let note: string | null = null;
     try {
@@ -404,6 +461,16 @@ export function buildApiRouter(deps: {
   });
 
   api.post("/api/steward/keys", async (c) => {
+    if (deps.config.caveMode === "quiet_readonly") {
+      return c.json(
+        {
+          ok: false,
+          reason_code: "CAVE_QUIET_READONLY",
+          error: "Issuing new agent keys is paused while CAVE_MODE=quiet_readonly is active.",
+        },
+        503,
+      );
+    }
     let raw: unknown;
     try {
       raw = await c.req.json();
@@ -415,18 +482,19 @@ export function buildApiRouter(deps: {
       return c.json(
         {
           error:
-            "Invalid key specification. Expected label (1..80), role ('agent'|'steward'), optional integer rate bounds.",
+            "Invalid key specification. Expected label (1..80), role 'agent' only (steward keys require local bootstrap-key), and optional integer rate bounds.",
         },
         400,
       );
     }
-    const issued = deps.ops.issueKey(parsed.data.role, parsed.data.label, {
+    const issued = deps.ops.issueKey("agent", parsed.data.label, {
       rateWindowHours: parsed.data.rate_window_hours,
       rateMaxSubmissions: parsed.data.rate_max_submissions,
     });
     return c.json({ ok: true, key: issued }, 201);
   });
 
+  // Intentionally permitted in `quiet_readonly` for immediate incident revocation.
   api.post("/api/steward/keys/:keyId/revoke", (c) => {
     const keyId = c.req.param("keyId");
     if (!/^[a-f0-9]{12}$/.test(keyId)) {
@@ -439,8 +507,8 @@ export function buildApiRouter(deps: {
     return c.json({ ok: true, key_id: keyId, status: "revoked" }, 200);
   });
 
-  api.get("/api/steward/verify", (c) => {
-    const report = deps.archive.verifyPublicStrataChain();
+  api.get("/api/steward/verify", async (c) => {
+    const report = await deps.archive.verifyPublicStrataChainAsync();
     return c.json(report, report.ok ? 200 : 500);
   });
 

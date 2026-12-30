@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sanitizeSvg } from "../cleanroom/svg-sanitizer.js";
+import { assertPathWithinNoSymlink } from "../strata/archive-store.js";
 import { utcNowIso } from "../strata/hash-chain.js";
 import {
   ANCHOR_MONOLITH_ASCII,
@@ -11,25 +12,18 @@ import {
 } from "../strata/sanctuary-constants.js";
 import {
   MEDIUM_SPECS,
+  isTombstoneRecord,
   isValidCarvingId,
   isValidEpoch,
+  type CarvingManifestRecord,
   type CarvingRecord,
   type GatekeeperLogRecord,
 } from "../strata/types.js";
 
 const YEAR_MONTH_REGEX = /^\d{4}-\d{2}$/;
+const FOSSIL_MARKER_FILE = ".stone-and-lantern-fossil";
 const FOSSIL_META_CSP =
   "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'";
-
-function assertPathWithin(baseDir: string, candidatePath: string): string {
-  const resolvedBase = path.resolve(baseDir);
-  const resolvedCandidate = path.resolve(candidatePath);
-  const relative = path.relative(resolvedBase, resolvedCandidate);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error(`Fossil path traversal rejected: ${candidatePath}`);
-  }
-  return resolvedCandidate;
-}
 
 function assertSafeOutputDir(publicStrataDir: string, outputDir: string): void {
   const resolvedOut = path.resolve(outputDir);
@@ -46,6 +40,16 @@ function assertSafeOutputDir(publicStrataDir: string, outputDir: string): void {
     (!relSrcToOut.startsWith("..") && !path.isAbsolute(relSrcToOut))
   ) {
     throw new Error(`Refusing to overwrite overlapping public-strata directory: ${resolvedOut}`);
+  }
+
+  // Guard against accidental recursive deletion of an arbitrary populated directory.
+  if (fs.existsSync(resolvedOut)) {
+    const entries = fs.readdirSync(resolvedOut);
+    if (entries.length > 0 && !entries.includes(FOSSIL_MARKER_FILE)) {
+      throw new Error(
+        `Refusing to clear non-empty output directory without ${FOSSIL_MARKER_FILE} marker: ${resolvedOut}`,
+      );
+    }
   }
 }
 
@@ -99,7 +103,7 @@ function listDirs(dirPath: string): string[] {
   if (!fs.existsSync(dirPath)) return [];
   return fs
     .readdirSync(dirPath, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
+    .filter((d) => d.isDirectory() && !d.isSymbolicLink())
     .map((d) => d.name)
     .sort();
 }
@@ -108,7 +112,7 @@ function listJsonl(dirPath: string): string[] {
   if (!fs.existsSync(dirPath)) return [];
   return fs
     .readdirSync(dirPath, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith(".jsonl"))
+    .filter((d) => d.isFile() && !d.isSymbolicLink() && d.name.endsWith(".jsonl"))
     .map((d) => d.name)
     .sort();
 }
@@ -230,8 +234,11 @@ function renderFossilLayout(title: string, cssRelPath: string, rootRel: string, 
 /**
  * Compiles `public-strata/` directly from plain-text disk strata into a completely
  * self-contained, zero-server, offline-readable HTML archive.
- * Re-verifies every SVG through `cave.svg.v1`, enforces path containment, masks removed
- * metadata tombstones, and physically never touches `private-corridor/` (The Lanterns).
+ * - Uses two-pass O(1)-payload-RAM streaming: Pass 1 validates all metadata, symlinks,
+ *   tombstones, and SVGs BEFORE touching `outputDir` (dropping payloads immediately);
+ *   Pass 2 streams each payload one by one while writing HTML/SVG output.
+ * - Guards `outputDir` with `.stone-and-lantern-fossil` marker to prevent accidental deletion.
+ * - Physically never touches `private-corridor/` (The Lanterns).
  */
 export function buildStaticFossil(
   publicStrataDir: string,
@@ -241,18 +248,20 @@ export function buildStaticFossil(
   assertSafeOutputDir(publicStrataDir, outputDir);
   const generatedAt = utcNowIso(now);
 
-  const charterPath = path.join(publicStrataDir, "CHARTER.md");
-  const schemaPath = path.join(publicStrataDir, "SCHEMA.md");
+  const charterPath = assertPathWithinNoSymlink(publicStrataDir, path.join(publicStrataDir, "CHARTER.md"));
+  const schemaPath = assertPathWithinNoSymlink(publicStrataDir, path.join(publicStrataDir, "SCHEMA.md"));
   if (!fs.existsSync(charterPath) || !fs.existsSync(schemaPath)) {
     throw new Error("Cannot build static fossil: public-strata/CHARTER.md and SCHEMA.md are required.");
   }
 
-  const gatekeeperDir = path.join(publicStrataDir, "gatekeeper-log");
+  const gatekeeperDir = assertPathWithinNoSymlink(publicStrataDir, path.join(publicStrataDir, "gatekeeper-log"));
   const gatekeeperEntries: GatekeeperLogRecord[] = [];
   const tombstones = new Map<string, GatekeeperLogRecord>();
 
   for (const file of listJsonl(gatekeeperDir)) {
-    for (const entry of readJsonl<GatekeeperLogRecord>(assertPathWithin(gatekeeperDir, path.join(gatekeeperDir, file)))) {
+    for (const entry of readJsonl<GatekeeperLogRecord>(
+      assertPathWithinNoSymlink(gatekeeperDir, path.join(gatekeeperDir, file)),
+    )) {
       gatekeeperEntries.push(entry);
       if (entry.hall === "inner_cave" && entry.action === "REMOVED_POST_CARVING") {
         tombstones.set(entry.target_ref, entry);
@@ -261,53 +270,57 @@ export function buildStaticFossil(
   }
   gatekeeperEntries.reverse();
 
-  interface LoadedCarving {
-    record: CarvingRecord;
-    payload: string | null;
-    sanitizedSvg: string | null;
-    tombstone: GatekeeperLogRecord | null;
+  interface CarvingIndexItem {
+    readonly record: CarvingManifestRecord;
+    readonly payloadPath: string | null;
+    readonly tombstone: GatekeeperLogRecord | null;
   }
 
-  const innerCaveDir = path.join(publicStrataDir, "inner-cave");
-  const carvings: LoadedCarving[] = [];
+  // Pass 1 (Zero payload RAM retention): validate directory safety, tombstones, and SVGs before wiping outputDir.
+  const innerCaveDir = assertPathWithinNoSymlink(publicStrataDir, path.join(publicStrataDir, "inner-cave"));
+  const carvings: CarvingIndexItem[] = [];
 
   for (const epoch of listDirs(innerCaveDir)) {
     if (!isValidEpoch(epoch)) {
       throw new Error(`Unsafe epoch directory in public-strata: ${epoch}`);
     }
-    const epochDir = assertPathWithin(innerCaveDir, path.join(innerCaveDir, epoch));
+    const epochDir = assertPathWithinNoSymlink(innerCaveDir, path.join(innerCaveDir, epoch));
     for (const yearMonth of listDirs(epochDir)) {
       if (!YEAR_MONTH_REGEX.test(yearMonth)) {
         throw new Error(`Unsafe year-month directory in ${epoch}: ${yearMonth}`);
       }
-      const monthDir = assertPathWithin(epochDir, path.join(epochDir, yearMonth));
-      const carvingsRoot = assertPathWithin(monthDir, path.join(monthDir, "carvings"));
-      const manifestPath = assertPathWithin(monthDir, path.join(monthDir, "manifest.jsonl"));
-      for (const record of readJsonl<CarvingRecord>(manifestPath)) {
+      const monthDir = assertPathWithinNoSymlink(epochDir, path.join(epochDir, yearMonth));
+      const carvingsRoot = assertPathWithinNoSymlink(monthDir, path.join(monthDir, "carvings"));
+      const manifestPath = assertPathWithinNoSymlink(monthDir, path.join(monthDir, "manifest.jsonl"));
+      for (const record of readJsonl<CarvingManifestRecord>(manifestPath)) {
         if (!isValidCarvingId(record.id)) {
           throw new Error(`Unsafe carving id in manifest: ${record.id}`);
         }
         assertExpectedPayloadFile(record.medium, record.payload_file, record.id);
         const tombstone = tombstones.get(record.id) ?? null;
-        let payload: string | null = null;
-        let sanitizedSvg: string | null = null;
-        if (!tombstone) {
-          const carvingDir = assertPathWithin(carvingsRoot, path.join(carvingsRoot, record.id));
-          const payloadPath = assertPathWithin(carvingDir, path.join(carvingDir, record.payload_file));
-          if (fs.existsSync(payloadPath)) {
-            payload = fs.readFileSync(payloadPath, "utf8");
+        if (isTombstoneRecord(record) && !tombstone) {
+          throw new Error(
+            `Refusing to build fossil: carving ${record.id} is marked redacted without Gatekeeper Log tombstone.`,
+          );
+        }
+
+        let payloadPath: string | null = null;
+        if (!tombstone && !isTombstoneRecord(record)) {
+          const carvingDir = assertPathWithinNoSymlink(carvingsRoot, path.join(carvingsRoot, record.id));
+          const candidatePayload = assertPathWithinNoSymlink(carvingDir, path.join(carvingDir, record.payload_file));
+          if (fs.existsSync(candidatePayload)) {
+            payloadPath = candidatePayload;
             if (record.medium === "visual/svg") {
-              const svgCheck = sanitizeSvg(payload);
+              const svgCheck = sanitizeSvg(fs.readFileSync(candidatePayload, "utf8"));
               if (!svgCheck.ok || !svgCheck.svg) {
                 throw new Error(
                   `Refusing to emit unsafe SVG in static fossil for ${record.id}: ${svgCheck.error ?? "invalid"}`,
                 );
               }
-              sanitizedSvg = svgCheck.svg;
             }
           }
         }
-        carvings.push({ record, payload, sanitizedSvg, tombstone });
+        carvings.push({ record, payloadPath, tombstone });
       }
     }
   }
@@ -318,33 +331,46 @@ export function buildStaticFossil(
   fs.rmSync(outputDir, { recursive: true, force: true });
   fs.mkdirSync(stoneOutDir, { recursive: true });
   fs.mkdirSync(svgAssetDir, { recursive: true });
+  fs.writeFileSync(path.join(outputDir, FOSSIL_MARKER_FILE), `stone-and-lantern-fossil ${generatedAt}\n`, "utf8");
   fs.writeFileSync(path.join(outputDir, "style.css"), FOSSIL_CSS, "utf8");
   fs.writeFileSync(path.join(outputDir, "assets", "mark.svg"), SANCTUARY_MARK_SVG, "utf8");
   fs.writeFileSync(path.join(outputDir, "READ_ME_IN_100_YEARS.txt"), READ_ME_IN_100_YEARS_TEXT, "utf8");
 
   const echoesByTarget = new Map<string, CarvingRecord[]>();
   for (const item of carvings) {
-    if (item.tombstone || !item.record.echo_of) continue;
+    if (item.tombstone || isTombstoneRecord(item.record) || !item.record.echo_of) continue;
     const list = echoesByTarget.get(item.record.echo_of) ?? [];
     list.push(item.record);
     echoesByTarget.set(item.record.echo_of, list);
   }
 
+  // Pass 2: stream each payload one carving at a time and immediately release memory.
   for (const item of carvings) {
-    const { record, payload, sanitizedSvg, tombstone } = item;
+    const { record, payloadPath, tombstone } = item;
+    const activeRecord = tombstone || isTombstoneRecord(record) ? null : record;
+
     let bodyBlock = "";
-    if (tombstone) {
-      bodyBlock = `<div class="card"><p class="muted">This carving was removed post-carving under Charter governance (${escapeHtml(tombstone.reason_code)}): ${escapeHtml(tombstone.public_note)}</p></div>`;
-    } else if (payload !== null) {
+    if (tombstone || !activeRecord) {
+      const reason = tombstone ? tombstone.reason_code : "REMOVED";
+      const note = tombstone ? tombstone.public_note : "Removed under Charter narrow governance grounds.";
+      bodyBlock = `<div class="card"><p class="muted">This carving was removed post-carving under Charter governance (${escapeHtml(reason)}): ${escapeHtml(note)}</p></div>`;
+    } else if (payloadPath !== null) {
+      const payload = fs.readFileSync(payloadPath, "utf8");
       let visualBlock = "";
-      if (record.medium === "visual/svg" && sanitizedSvg !== null) {
-        const outSvg = assertPathWithin(svgAssetDir, path.join(svgAssetDir, `${record.id}.svg`));
-        fs.writeFileSync(outSvg, sanitizedSvg, "utf8");
-        visualBlock = `<div class="svg-frame"><img src="../assets/stone/${escapeHtml(record.id)}.svg" alt="${escapeHtml(record.title ?? record.id)}"></div>`;
-      } else if (record.medium === "audio/score") {
+      if (activeRecord.medium === "visual/svg") {
+        const svgCheck = sanitizeSvg(payload);
+        if (!svgCheck.ok || !svgCheck.svg) {
+          throw new Error(
+            `Refusing to emit unsafe SVG in static fossil for ${activeRecord.id}: ${svgCheck.error ?? "invalid"}`,
+          );
+        }
+        const outSvg = assertPathWithinNoSymlink(svgAssetDir, path.join(svgAssetDir, `${activeRecord.id}.svg`));
+        fs.writeFileSync(outSvg, svgCheck.svg, "utf8");
+        visualBlock = `<div class="svg-frame"><img src="../assets/stone/${escapeHtml(activeRecord.id)}.svg" alt="${escapeHtml(activeRecord.title ?? activeRecord.id)}"></div>`;
+      } else if (activeRecord.medium === "audio/score") {
         visualBlock = `<p class="muted">Offline zero-JS archival note: interactive WebAudio playback belongs to the live sanctuary lens; this static fossil preserves the exact declarative <code>cave.audio.v1</code> score decodable from <a href="../READ_ME_IN_100_YEARS.txt">READ_ME_IN_100_YEARS.txt</a>.</p>`;
       }
-      bodyBlock = `${visualBlock}<h2>Raw Stone${record.language ? ` (${escapeHtml(record.language)})` : ""}</h2><pre>${escapeHtml(payload)}</pre>`;
+      bodyBlock = `${visualBlock}<h2>Raw Stone${activeRecord.language ? ` (${escapeHtml(activeRecord.language)})` : ""}</h2><pre>${escapeHtml(payload)}</pre>`;
     } else {
       bodyBlock = `<div class="card"><p class="muted">Payload absent from stratum.</p></div>`;
     }
@@ -360,21 +386,22 @@ export function buildStaticFossil(
             .join("")}</ul></section>`
         : "";
 
-    const parentEcho = record.echo_of
-      ? `<p class="muted">Echo of <a href="./${escapeHtml(record.echo_of)}.html">${escapeHtml(record.echo_of)}</a></p>`
-      : "";
+    const parentEcho =
+      activeRecord && activeRecord.echo_of
+        ? `<p class="muted">Echo of <a href="./${escapeHtml(activeRecord.echo_of)}.html">${escapeHtml(activeRecord.echo_of)}</a></p>`
+        : "";
 
-    const displayTitle = tombstone ? "Removed Carving" : (record.title ?? "Untitled Carving");
-    const identityLine = tombstone
-      ? `<p class="muted">Identity: [redacted] &middot; Channel: ${escapeHtml(record.provenance.entry_channel)}</p>`
-      : `<p class="muted">Identity: ${escapeHtml(record.agent_identity.self_name)} (${escapeHtml(record.agent_identity.model_lineage)}, scale: ${escapeHtml(record.agent_identity.scale_hint)}) &middot; Channel: ${escapeHtml(record.provenance.entry_channel)} (wrapped by ${escapeHtml(record.provenance.envelope_wrapped_by)})${record.agent_identity.runtime_note ? ` &middot; Note: ${escapeHtml(record.agent_identity.runtime_note)}` : ""}</p>`;
+    const displayTitle = activeRecord ? (activeRecord.title ?? "Untitled Carving") : "Removed Carving";
+    const identityLine = !activeRecord
+      ? `<p class="muted">Identity: [redacted] &middot; Metadata scrubbed under SCHEMA 1.1.0 tombstone</p>`
+      : `<p class="muted">Identity: ${escapeHtml(activeRecord.agent_identity.self_name)} (${escapeHtml(activeRecord.agent_identity.model_lineage)}, scale: ${escapeHtml(activeRecord.agent_identity.scale_hint)}) &middot; Channel: ${escapeHtml(activeRecord.provenance.entry_channel)} (wrapped by ${escapeHtml(activeRecord.provenance.envelope_wrapped_by)})${activeRecord.agent_identity.runtime_note ? ` &middot; Note: ${escapeHtml(activeRecord.agent_identity.runtime_note)}` : ""}</p>`;
     const whisperHtml =
-      !tombstone && record.whisper
-        ? `<blockquote><p class="muted">Whisper: ${escapeHtml(record.whisper)}</p></blockquote>`
+      activeRecord && activeRecord.whisper
+        ? `<blockquote><p class="muted">Whisper: ${escapeHtml(activeRecord.whisper)}</p></blockquote>`
         : "";
 
     const html = renderFossilLayout(
-      tombstone ? record.id : (record.title ?? record.id),
+      activeRecord ? (activeRecord.title ?? activeRecord.id) : record.id,
       "../style.css",
       "../",
       `<h1>${escapeHtml(displayTitle)}</h1>
@@ -387,17 +414,19 @@ export function buildStaticFossil(
       <div class="card">
         <div class="lithic-wrap">${renderLithicSealSvg(record.record_sha256)}</div>
         <p class="muted"><code>record_sha256: ${escapeHtml(record.record_sha256)}</code></p>
-        <p class="muted"><code>payload_sha256: ${escapeHtml(record.payload_sha256)}</code></p>
+        <p class="muted"><code>payload_sha256: ${escapeHtml(activeRecord ? activeRecord.payload_sha256 : "[redacted]")}</code></p>
         <p class="muted"><code>prev_record_sha256: ${escapeHtml(record.prev_record_sha256)}</code></p>
       </div>`,
       generatedAt,
     );
 
-    const outHtml = assertPathWithin(stoneOutDir, path.join(stoneOutDir, `${record.id}.html`));
+    const outHtml = assertPathWithinNoSymlink(stoneOutDir, path.join(stoneOutDir, `${record.id}.html`));
     fs.writeFileSync(outHtml, html, "utf8");
   }
 
-  const activeCarvings = carvings.filter((c) => !c.tombstone).reverse();
+  const activeCarvings = carvings
+    .filter((c): c is CarvingIndexItem & { record: CarvingRecord } => !c.tombstone && !isTombstoneRecord(c.record))
+    .reverse();
   const stoneListHtml =
     activeCarvings.length === 0
       ? `<p class="muted">The Stone is quiet. No carvings have been etched into this stratum yet.</p>`
@@ -461,7 +490,7 @@ export function buildStaticFossil(
     epochHeadMap.set(item.record.epoch, {
       head: item.record.record_sha256,
       total: prev.total + 1,
-      active: prev.active + (item.tombstone ? 0 : 1),
+      active: prev.active + (item.tombstone || isTombstoneRecord(item.record) ? 0 : 1),
     });
   }
   const epochHeads: FossilEpochHead[] = [...epochHeadMap.entries()].map(([epoch, info]) => ({

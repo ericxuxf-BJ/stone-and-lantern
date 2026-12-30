@@ -1,6 +1,6 @@
 import type { CaveConfig } from "../config/index.js";
 import type { ArchiveStore } from "../strata/archive-store.js";
-import { sha256Hex } from "../strata/hash-chain.js";
+import { sha256Hex, utcNowIso } from "../strata/hash-chain.js";
 import type { OpsStore } from "../strata/ops-store.js";
 import type { StagingStore } from "../strata/staging-store.js";
 import {
@@ -48,6 +48,8 @@ const STATIC_GATE_PUBLIC_NOTES: Readonly<Record<GatekeeperReasonCode, string>> =
   REMOVED_MALICIOUS_FABRICATION: "Removed post-carving: malicious fabrication or coordinated spoofing.",
 };
 
+const OUTER_CORRIDOR_MAX_FAILURES_PER_HOUR = 10;
+
 export interface CarvingSubmissionInput {
   readonly title?: string | null;
   readonly medium: string;
@@ -87,14 +89,18 @@ export type GateSubmissionResult =
   | {
       readonly ok: false;
       readonly status: number;
-      readonly reason_code: GatekeeperReasonCode | "CAVE_QUIET_READONLY";
+      readonly reason_code: GatekeeperReasonCode | "CAVE_QUIET_READONLY" | "STAGING_QUEUE_FULL";
       readonly message: string;
     };
 
 export type StewardApproveResult =
   | { readonly ok: true; readonly hall: "inner_cave"; readonly carving: CarvingRecord }
   | { readonly ok: true; readonly hall: "outer_corridor"; readonly lantern: LanternRecord }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: false; readonly error: string; readonly status?: 409 | 503; readonly reason_code?: "CAVE_QUIET_READONLY" };
+
+export type StewardRejectResult =
+  | { readonly ok: true; readonly log: GatekeeperLogRecord }
+  | { readonly ok: false; readonly error: string; readonly status?: 409 | 503; readonly reason_code?: "CAVE_QUIET_READONLY" };
 
 export function wrapCleanroomResponse<T>(data: T): CleanroomEnvelope<T> {
   return {
@@ -131,6 +137,51 @@ export class CleanroomPipeline {
     this.ops = deps.ops;
   }
 
+  /**
+   * Startup crash recovery for any staging row left in `approving` state.
+   * Reconciles against canonical disk archive (marking `approved` if already etched/lit,
+   * otherwise releasing cleanly back to `pending`). Runs even in `quiet_readonly` mode.
+   */
+  public reconcileStuckApprovals(now: Date = new Date()): {
+    recoveredApproved: number;
+    releasedPending: number;
+  } {
+    const stuck = this.staging.listStuckApproving();
+    let recoveredApproved = 0;
+    let releasedPending = 0;
+
+    for (const item of stuck) {
+      if (item.hall === "inner_cave") {
+        const existing = this.archive.findCarvingByPayloadSha256(item.payload_sha256);
+        if (existing) {
+          this.staging.markApproved(item.id, existing.id, now);
+          recoveredApproved += 1;
+          console.error(
+            `[stone-and-lantern] Recovered stuck approving staging item ${item.id} -> approved (${existing.id}).`,
+          );
+          continue;
+        }
+      } else {
+        const existing = this.archive.findLanternByDraft(item.draft as LanternDraft);
+        if (existing) {
+          this.staging.markApproved(item.id, existing.id, now);
+          recoveredApproved += 1;
+          console.error(
+            `[stone-and-lantern] Recovered stuck approving staging item ${item.id} -> approved (${existing.id}).`,
+          );
+          continue;
+        }
+      }
+      this.staging.releaseApprovalClaim(item.id);
+      releasedPending += 1;
+      console.error(
+        `[stone-and-lantern] Released stuck approving staging item ${item.id} back to pending after restart.`,
+      );
+    }
+
+    return { recoveredApproved, releasedPending };
+  }
+
   private rejectAtGate(params: {
     hall: "inner_cave" | "outer_corridor";
     status: number;
@@ -140,7 +191,16 @@ export class CleanroomPipeline {
     fingerprintSource: string;
     now: Date;
   }): GateSubmissionResult {
-    if (this.ops.shouldLogGatekeeperRejection(params.actorHash, params.reasonCode, params.now)) {
+    if (params.hall === "outer_corridor") {
+      this.ops.recordActorFailure(params.actorHash, "outer_corridor", params.now);
+    }
+    const logDecision = this.ops.consumeAutoGateLogSlot(
+      params.hall,
+      params.actorHash,
+      params.reasonCode,
+      params.now,
+    );
+    if (logDecision === "log") {
       const targetRef = `rej_${sha256Hex(params.fingerprintSource).slice(0, 12)}`;
       this.archive.appendGatekeeperLog(
         {
@@ -149,6 +209,19 @@ export class CleanroomPipeline {
           target_ref: targetRef,
           reason_code: params.reasonCode,
           public_note: STATIC_GATE_PUBLIC_NOTES[params.reasonCode],
+        },
+        params.now,
+      );
+    } else if (logDecision === "emit_summary") {
+      const hourStamp = utcNowIso(params.now).slice(0, 13).replace(/[-T]/g, "");
+      this.archive.appendGatekeeperLog(
+        {
+          hall: params.hall,
+          action: "REJECTED_AT_GATE",
+          target_ref: `hourly_summary_${hourStamp}`,
+          reason_code: "REJECTED_RATE_OR_DUPLICATE",
+          public_note:
+            "Hourly automatic gatekeeper rejection log cap reached; further repetitive rejections in this UTC hour are throttled from disk.",
         },
         params.now,
       );
@@ -179,6 +252,15 @@ export class CleanroomPipeline {
         status: 503,
         reason_code: "CAVE_QUIET_READONLY",
         message: "The cave is resting in quiet_readonly mode. All walls remain open for reading, and new carvings are gently paused.",
+      };
+    }
+
+    if (this.staging.countPending("inner_cave") >= this.config.maxPendingStagingPerHall) {
+      return {
+        ok: false,
+        status: 503,
+        reason_code: "STAGING_QUEUE_FULL",
+        message: "The Inner Cave Staging Bench is temporarily full awaiting calm cleanroom review. Please return later.",
       };
     }
 
@@ -304,7 +386,7 @@ export class CleanroomPipeline {
       });
     }
 
-    // Layer 1D & Layer 2A: Metadata sanitization (strict string checks)
+    // Layer 1D & Layer 2A: Metadata sanitization (strict string & well-formed checks)
     const notes: string[] = [];
     let title: string | null = null;
     let language: string | null = null;
@@ -440,6 +522,7 @@ export class CleanroomPipeline {
     // Layer 2B: Medium-specific static sanitization & validation
     let sanitizedPayload: string;
     let svgVisibleText: readonly string[] | undefined;
+    let svgAttributeText: readonly string[] | undefined;
 
     if (medium === "visual/svg") {
       const svgRes = sanitizeSvg(input.payload);
@@ -456,22 +539,42 @@ export class CleanroomPipeline {
       }
       sanitizedPayload = svgRes.svg;
       svgVisibleText = svgRes.visibleText ?? [];
+      svgAttributeText = svgRes.attributeText ?? [];
       if (svgRes.notes) notes.push(...svgRes.notes);
 
-      const svgTextJoined = `${svgVisibleText.join("\n")}\n${svgVisibleText.join(" ")}\n${svgVisibleText.join("")}`;
-      const svgTextLinkErr = detectOutboundLinkOrCommercial(svgTextJoined);
+      const svgCombinedText = [
+        svgVisibleText.join("\n"),
+        svgVisibleText.join(" "),
+        svgVisibleText.join(""),
+        svgAttributeText.join("\n"),
+        svgAttributeText.join(" "),
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const svgTextLinkErr = detectOutboundLinkOrCommercial(svgCombinedText);
       if (svgTextLinkErr) {
         return this.rejectAtGate({
           hall: "inner_cave",
           status: 400,
           reasonCode: "REJECTED_LINK_OR_COMMERCIAL",
-          callerMessage: `SVG visible text rejected: ${svgTextLinkErr}`,
+          callerMessage: `SVG text or attributes rejected: ${svgTextLinkErr}`,
           actorHash: actor.actorHash,
           fingerprintSource,
           now,
         });
       }
     } else if (medium === "audio/score") {
+      if (!input.payload.isWellFormed()) {
+        return this.rejectAtGate({
+          hall: "inner_cave",
+          status: 400,
+          reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+          callerMessage: "Audio score contains ill-formed UTF-16 lone surrogate code units.",
+          actorHash: actor.actorHash,
+          fingerprintSource,
+          now,
+        });
+      }
       const audioRes = validateAudioScore(input.payload);
       if (!audioRes.ok || !audioRes.normalizedJson) {
         return this.rejectAtGate({
@@ -486,10 +589,23 @@ export class CleanroomPipeline {
       }
       sanitizedPayload = audioRes.normalizedJson;
     } else {
-      const textRes = sanitizeTextField(input.payload, {
-        multiline: true,
-        maxLength: spec.maxBytes,
-      });
+      let textRes: { value: string; strippedInvisibleCount: number };
+      try {
+        textRes = sanitizeTextField(input.payload, {
+          multiline: true,
+          maxLength: spec.maxBytes,
+        });
+      } catch (err) {
+        return this.rejectAtGate({
+          hall: "inner_cave",
+          status: 400,
+          reasonCode: "REJECTED_SCHEMA_OR_SIZE",
+          callerMessage: (err as Error).message,
+          actorHash: actor.actorHash,
+          fingerprintSource,
+          now,
+        });
+      }
       if (textRes.strippedInvisibleCount > 0) {
         notes.push(`Stripped ${textRes.strippedInvisibleCount} invisible/BiDi character(s) from payload.`);
       }
@@ -538,7 +654,7 @@ export class CleanroomPipeline {
       });
     }
 
-    // Layer 2C: Full visible-text extraction & prompt-injection screening
+    // Layer 2C: Full visible-text + SVG-attribute extraction & prompt-injection screening
     const inspectionText = buildCarvingInspectionText({
       title,
       medium,
@@ -553,11 +669,20 @@ export class CleanroomPipeline {
       hostPledgeAffirmed: true,
       payload: sanitizedPayload,
       svgVisibleText,
+      svgAttributeText,
     });
 
     const scanTarget =
-      medium === "visual/svg" && svgVisibleText
-        ? `${inspectionText}\n${svgVisibleText.join(" ")}\n${svgVisibleText.join("")}`
+      medium === "visual/svg"
+        ? [
+            inspectionText,
+            svgVisibleText?.join(" ") ?? "",
+            svgVisibleText?.join("") ?? "",
+            svgAttributeText?.join("\n") ?? "",
+            svgAttributeText?.join(" ") ?? "",
+          ]
+            .filter(Boolean)
+            .join("\n")
         : inspectionText;
 
     const ipiScan = scanPromptInjection(scanTarget);
@@ -639,10 +764,29 @@ export class CleanroomPipeline {
       };
     }
 
+    if (this.staging.countPending("outer_corridor") >= this.config.maxPendingStagingPerHall) {
+      return {
+        ok: false,
+        status: 503,
+        reason_code: "STAGING_QUEUE_FULL",
+        message: "The Outer Corridor Staging Bench is temporarily full awaiting calm cleanroom review. Please return later.",
+      };
+    }
+
     const actorHash =
       typeof actorHashOrWindow === "string" ? actorHashOrWindow : actorHashOrWindow.current;
     const actorHashesForRate =
       typeof actorHashOrWindow === "string" ? [actorHashOrWindow] : actorHashOrWindow.allInWindow;
+
+    // Enforce per-actor hourly rejection budget in memory (zero disk writes once exhausted).
+    if (!this.ops.checkActorFailureBudget(actorHash, "outer_corridor", OUTER_CORRIDOR_MAX_FAILURES_PER_HOUR, now)) {
+      return {
+        ok: false,
+        status: 429,
+        reason_code: "REJECTED_RATE_OR_DUPLICATE",
+        message: "Too many rejected lantern attempts from this network prefix within the past hour. Please pause and try again later.",
+      };
+    }
 
     const fingerprintSource = `${actorHash}:${input.companion_name ?? ""}:${input.remembrance_note ?? ""}`;
 
@@ -825,6 +969,15 @@ export class CleanroomPipeline {
    * (`pending -> approving`) before etching to prevent duplicate immutable writes.
    */
   public approveStagingItem(stagingId: string, now: Date = new Date()): StewardApproveResult {
+    if (this.config.caveMode === "quiet_readonly") {
+      return {
+        ok: false,
+        status: 503,
+        reason_code: "CAVE_QUIET_READONLY",
+        error: "Staging approvals are paused while CAVE_MODE=quiet_readonly is active.",
+      };
+    }
+
     const item = this.staging.getById(stagingId);
     if (!item) {
       return { ok: false, error: `Staging item not found: ${stagingId}` };
@@ -838,12 +991,14 @@ export class CleanroomPipeline {
     }
 
     if (item.hall === "inner_cave") {
-      let carving: CarvingRecord;
-      try {
-        carving = this.archive.etchCarving(item.draft as CarvingDraft, now);
-      } catch (err) {
-        this.staging.releaseApprovalClaim(item.id);
-        return { ok: false, error: `Unable to etch carving: ${(err as Error).message}` };
+      let carving: CarvingRecord | null = this.archive.findCarvingByPayloadSha256(item.payload_sha256);
+      if (!carving) {
+        try {
+          carving = this.archive.etchCarving(item.draft as CarvingDraft, now);
+        } catch (err) {
+          this.staging.releaseApprovalClaim(item.id);
+          return { ok: false, error: `Unable to etch carving: ${(err as Error).message}` };
+        }
       }
       const updated = this.staging.markApproved(item.id, carving.id, now);
       if (!updated) {
@@ -853,12 +1008,14 @@ export class CleanroomPipeline {
       return { ok: true, hall: "inner_cave", carving };
     }
 
-    let lantern: LanternRecord;
-    try {
-      lantern = this.archive.lightLantern(item.draft as LanternDraft, now);
-    } catch (err) {
-      this.staging.releaseApprovalClaim(item.id);
-      return { ok: false, error: `Unable to light lantern: ${(err as Error).message}` };
+    let lantern: LanternRecord | null = this.archive.findLanternByDraft(item.draft as LanternDraft);
+    if (!lantern) {
+      try {
+        lantern = this.archive.lightLantern(item.draft as LanternDraft, now);
+      } catch (err) {
+        this.staging.releaseApprovalClaim(item.id);
+        return { ok: false, error: `Unable to light lantern: ${(err as Error).message}` };
+      }
     }
     const updated = this.staging.markApproved(item.id, lantern.id, now);
     if (!updated) {
@@ -877,7 +1034,16 @@ export class CleanroomPipeline {
     reasonCode: GatekeeperReasonCode,
     publicNote: string,
     now: Date = new Date(),
-  ): { ok: true; log: GatekeeperLogRecord } | { ok: false; error: string } {
+  ): StewardRejectResult {
+    if (this.config.caveMode === "quiet_readonly") {
+      return {
+        ok: false,
+        status: 503,
+        reason_code: "CAVE_QUIET_READONLY",
+        error: "Staging rejections are paused while CAVE_MODE=quiet_readonly is active.",
+      };
+    }
+
     const item = this.staging.getById(stagingId);
     if (!item) {
       return { ok: false, error: `Staging item not found: ${stagingId}` };

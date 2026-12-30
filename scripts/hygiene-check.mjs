@@ -77,11 +77,13 @@ const FORBIDDEN_LOCK1_PATTERNS = [
 const FORBIDDEN_LOCK2_PATTERNS = [
   { name: "Engagement counter column/field", regex: /\b(?:candles_count|view_count|viewCount|likes_count|likesCount|upvote_count|follower_count|followerCount)\b/ },
   { name: "HTTP Set-Cookie header or document.cookie", regex: /["']set-cookie["']|\bdocument\.cookie\b/i },
+  { name: "Framework cookie helper", regex: /hono\/cookie|\b(?:set|get|delete|generate)(?:Signed)?Cookie\s*\(/i },
   { name: "Push notification API", regex: /\bNotification\.requestPermission\b|\bpushManager\b/ },
 ];
 
 const SECRET_OR_LEAK_PATTERNS = [
   { name: "Private key block", regex: /-----BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY-----/ },
+  { name: "Age secret key", regex: /AGE-SECRET-KEY-1[A-Z0-9]{50,}/i },
   { name: "API key prefix", regex: /\bsk-(ant-api|proj-|[a-zA-Z0-9]{24,})\b/ },
   { name: "Stone & Lantern live token", regex: /\bsl_(?:agt|stw)_[a-f0-9]{12}\.[a-f0-9]{48}\b/ },
   { name: "Live STEWARD_KEY_HASH secret", regex: /STEWARD_KEY_HASH=scrypt\$[a-f0-9]{16,}\$[a-f0-9]{64}/i },

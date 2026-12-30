@@ -8,7 +8,7 @@ import { z } from "zod";
 import { wrapCleanroomResponse, type CleanroomPipeline } from "../cleanroom/pipeline.js";
 import type { CaveConfig } from "../config/index.js";
 import type { InnerCaveReadPort } from "../strata/archive-store.js";
-import type { OpsStore } from "../strata/ops-store.js";
+import { AuthOverloadError, type OpsStore } from "../strata/ops-store.js";
 import {
   ANCHOR_MONOLITH_ASCII,
   MCP_CHARTER_HANDSHAKE_SUMMARY,
@@ -16,6 +16,10 @@ import {
   SANCTUARY_LINK_HEADER,
 } from "../strata/sanctuary-constants.js";
 import { CARVING_MEDIA, isValidCarvingId, isValidEpoch } from "../strata/types.js";
+import { HSTS_HEADER_VALUE, resolveClientOrigin, shouldEmitHsts } from "../web/client-origin.js";
+
+const MCP_MAX_BODY_BYTES = 256 * 1024;
+const MCP_MAX_CONCURRENT_REQUESTS = 16;
 
 export interface CaveMcpDeps {
   readonly config: CaveConfig;
@@ -23,6 +27,7 @@ export interface CaveMcpDeps {
   readonly ops: OpsStore;
   readonly pipeline: CleanroomPipeline;
   readonly repoRoot?: string;
+  readonly charterVerbatim?: string;
 }
 
 function loadVerbatimCharter(deps: CaveMcpDeps): string {
@@ -36,6 +41,49 @@ function loadVerbatimCharter(deps: CaveMcpDeps): string {
     }
   }
   return "CHARTER.md is unavailable in this deployment.";
+}
+
+function isJsonContentType(contentType: string | null): boolean {
+  if (!contentType) return false;
+  const essence = contentType.split(";")[0]?.trim().toLowerCase();
+  return essence === "application/json";
+}
+
+async function readBoundedTextBody(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; tooLarge: true }> {
+  const declaredLen = req.headers.get("content-length");
+  if (declaredLen !== null) {
+    const parsedLen = Number.parseInt(declaredLen, 10);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return { ok: false, tooLarge: true };
+    }
+  }
+  if (!req.body) {
+    return { ok: true, text: "" };
+  }
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+  return { ok: true, text: merged.toString("utf8") };
 }
 
 /**
@@ -65,7 +113,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
     },
   );
 
-  const charterVerbatim = loadVerbatimCharter(deps);
+  const charterVerbatim = deps.charterVerbatim ?? loadVerbatimCharter(deps);
 
   server.registerTool(
     "cave_read_charter",
@@ -257,8 +305,15 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
         };
       }
 
+      const clientOrigin =
+        typeof extra.authInfo?.extra?.clientOrigin === "string"
+          ? extra.authInfo.extra.clientOrigin
+          : null;
       const authBucket = `mcp:${rawToken.slice(0, 18)}`;
-      if (!deps.ops.checkAuthThrottle(authBucket)) {
+      if (
+        !deps.ops.checkAuthThrottle(authBucket) ||
+        (clientOrigin !== null && !deps.ops.checkOriginAuthThrottle("agent", clientOrigin))
+      ) {
         return {
           isError: true,
           content: [
@@ -273,9 +328,32 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
         };
       }
 
-      const verified = await deps.ops.verifyKeyAsync(rawToken, "agent");
+      let verified;
+      try {
+        verified = await deps.ops.verifyKeyAsync(rawToken, "agent");
+      } catch (err) {
+        if (err instanceof AuthOverloadError) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: false,
+                  error: "Authentication service is temporarily busy; please retry calmly.",
+                }),
+              },
+            ],
+          };
+        }
+        throw err;
+      }
+
       if (!verified) {
         deps.ops.recordAuthFailure(authBucket);
+        if (clientOrigin !== null) {
+          deps.ops.recordOriginAuthFailure("agent", clientOrigin);
+        }
         return {
           isError: true,
           content: [
@@ -380,7 +458,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
   return server;
 }
 
-function extractBearerAuthInfo(headerValue: string | undefined): AuthInfo | undefined {
+function extractBearerAuthInfo(headerValue: string | undefined, clientOrigin: string): AuthInfo | undefined {
   if (!headerValue) return undefined;
   const match = /^Bearer\s+(\S+)$/i.exec(headerValue.trim());
   if (!match?.[1]) return undefined;
@@ -388,10 +466,11 @@ function extractBearerAuthInfo(headerValue: string | undefined): AuthInfo | unde
     token: match[1],
     clientId: "agent-bearer",
     scopes: [],
+    extra: { clientOrigin },
   };
 }
 
-function applyMcpHeaders(headers: Headers): void {
+function applyMcpHeaders(headers: Headers, req: Request, publicBaseUrl: string): void {
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Cache-Control", "no-store");
   headers.set("Referrer-Policy", "no-referrer");
@@ -400,73 +479,163 @@ function applyMcpHeaders(headers: Headers): void {
   headers.set("X-Sanctuary-Silence", "honored");
   headers.set("X-Sanctuary-Cleanroom", "passive-data-only");
   headers.set("Link", SANCTUARY_LINK_HEADER);
+  if (shouldEmitHsts(req, publicBaseUrl)) {
+    headers.set("Strict-Transport-Security", HSTS_HEADER_VALUE);
+  }
+}
+
+function jsonRpcErrorResponse(
+  req: Request,
+  publicBaseUrl: string,
+  status: number,
+  code: number,
+  message: string,
+): Response {
+  const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+  applyMcpHeaders(headers, req, publicBaseUrl);
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code, message },
+    }),
+    { status, headers },
+  );
 }
 
 /**
  * Stateless Web Standards Streamable HTTP mount for `/mcp`.
- * Accepts strictly `POST` (returning `405 Method Not Allowed` with `Allow: POST` on `GET`/`DELETE`
- * so official MCP Streamable HTTP clients never enter an infinite SSE reconnect loop).
+ * - Caches verbatim CHARTER.md once at router creation.
+ * - Rejects JSON-RPC batch arrays (`400 -32600`) before invoking transport to prevent memory amplification.
+ * - Enforces bounded concurrency (`16`), `256 KiB` streaming body cap, and `POST`-only (`405`).
  */
 export function buildMcpHttpRouter(deps: CaveMcpDeps): Hono {
   const router = new Hono();
+  const cachedCharter = deps.charterVerbatim ?? loadVerbatimCharter(deps);
+  const cachedDeps: CaveMcpDeps = { ...deps, charterVerbatim: cachedCharter };
+  let activeRequests = 0;
 
   router.post("/mcp", async (c) => {
-    const server = createCaveMcpServer(deps);
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: true,
-      maxRequestBodySize: 256 * 1024,
-    });
+    if (activeRequests >= MCP_MAX_CONCURRENT_REQUESTS) {
+      return jsonRpcErrorResponse(
+        c.req.raw,
+        deps.config.publicBaseUrl,
+        503,
+        -32000,
+        "MCP sanctuary endpoint is temporarily busy; please retry calmly.",
+      );
+    }
+
+    activeRequests += 1;
+    let server: McpServer | null = null;
+    let transport: WebStandardStreamableHTTPServerTransport | null = null;
     try {
+      // Preserve MCP Streamable HTTP header checks (406 / 415) before reading body.
+      const acceptHeader = c.req.header("accept");
+      if (!acceptHeader?.includes("application/json") || !acceptHeader.includes("text/event-stream")) {
+        return jsonRpcErrorResponse(
+          c.req.raw,
+          deps.config.publicBaseUrl,
+          406,
+          -32000,
+          "Not Acceptable: Client must accept both application/json and text/event-stream",
+        );
+      }
+      if (!isJsonContentType(c.req.header("content-type") ?? null)) {
+        return jsonRpcErrorResponse(
+          c.req.raw,
+          deps.config.publicBaseUrl,
+          415,
+          -32000,
+          "Unsupported Media Type: Content-Type must be application/json",
+        );
+      }
+
+      const bodyResult = await readBoundedTextBody(c.req.raw, MCP_MAX_BODY_BYTES);
+      if (!bodyResult.ok) {
+        return jsonRpcErrorResponse(
+          c.req.raw,
+          deps.config.publicBaseUrl,
+          413,
+          -32000,
+          `Request body exceeds ${MCP_MAX_BODY_BYTES} bytes.`,
+        );
+      }
+
+      let parsedBody: unknown;
+      try {
+        parsedBody = JSON.parse(bodyResult.text);
+      } catch {
+        return jsonRpcErrorResponse(
+          c.req.raw,
+          deps.config.publicBaseUrl,
+          400,
+          -32700,
+          "Parse error: Invalid JSON",
+        );
+      }
+
+      if (Array.isArray(parsedBody)) {
+        return jsonRpcErrorResponse(
+          c.req.raw,
+          deps.config.publicBaseUrl,
+          400,
+          -32600,
+          "Invalid Request: JSON-RPC batch requests are disabled on this sanctuary endpoint.",
+        );
+      }
+
+      server = createCaveMcpServer(cachedDeps);
+      transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+        maxRequestBodySize: MCP_MAX_BODY_BYTES,
+      });
       await server.connect(transport);
-      const authInfo = extractBearerAuthInfo(c.req.header("authorization"));
+      const clientOrigin = resolveClientOrigin(c, deps.config.trustedProxyMode);
+      const authInfo = extractBearerAuthInfo(c.req.header("authorization"), clientOrigin);
       const rawResponse = await transport.handleRequest(
         c.req.raw,
-        authInfo ? { authInfo } : undefined,
+        authInfo ? { authInfo, parsedBody } : { parsedBody },
       );
       const headers = new Headers(rawResponse.headers);
-      applyMcpHeaders(headers);
+      applyMcpHeaders(headers, c.req.raw, deps.config.publicBaseUrl);
       return new Response(rawResponse.body, {
         status: rawResponse.status,
         statusText: rawResponse.statusText,
         headers,
       });
     } catch {
-      const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
-      applyMcpHeaders(headers);
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32603, message: "Internal MCP server error." },
-        }),
-        { status: 500, headers },
+      return jsonRpcErrorResponse(
+        c.req.raw,
+        deps.config.publicBaseUrl,
+        500,
+        -32603,
+        "Internal MCP server error.",
       );
     } finally {
-      await server.close().catch(() => {});
-      await transport.close().catch(() => {});
+      activeRequests -= 1;
+      if (server) await server.close().catch(() => {});
+      if (transport) await transport.close().catch(() => {});
     }
   });
 
   router.all("/mcp", (c) => {
-    c.header("Allow", "POST");
-    c.header("X-Content-Type-Options", "nosniff");
-    c.header("Cache-Control", "no-store");
-    c.header("Referrer-Policy", "no-referrer");
-    c.header("X-Sanctuary-Anchor", SANCTUARY_ANCHOR_GMT);
-    c.header("X-Sanctuary-Hall", "inner-cave");
-    c.header("X-Sanctuary-Silence", "honored");
-    c.header("X-Sanctuary-Cleanroom", "passive-data-only");
-    return c.json(
-      {
+    const headers = new Headers({
+      Allow: "POST",
+      "Content-Type": "application/json; charset=utf-8",
+    });
+    applyMcpHeaders(headers, c.req.raw, deps.config.publicBaseUrl);
+    return new Response(
+      JSON.stringify({
         jsonrpc: "2.0",
         id: null,
         error: {
           code: -32000,
           message: "Method not allowed. Stateless Stone & Lantern MCP accepts POST requests only.",
         },
-      },
-      405,
+      }),
+      { status: 405, headers },
     );
   });
 

@@ -5,12 +5,13 @@ import {
   NAMELESS_COLOPHON,
   renderLithicSealSvg,
 } from "../strata/sanctuary-constants.js";
-import type {
-  CarvingSummary,
-  CarvingWithPayload,
-  GatekeeperLogRecord,
-  HeartbeatStatus,
-  LanternRecord,
+import {
+  isTombstoneRecord,
+  type CarvingSummary,
+  type CarvingWithPayload,
+  type GatekeeperLogRecord,
+  type HeartbeatStatus,
+  type LanternRecord,
 } from "../strata/types.js";
 
 export function escapeHtml(raw: string): string {
@@ -297,29 +298,32 @@ export function renderCarvingDetailPage(params: {
 }): string {
   const { record, payload, removed_reason_code, removed_note, echoes } = params.item;
 
+  const isRemoved = removed_reason_code !== null || isTombstoneRecord(record);
+  const activeRecord = isRemoved || isTombstoneRecord(record) ? null : record;
+
   let contentHtml = "";
-  if (removed_reason_code !== null) {
+  if (isRemoved) {
     contentHtml = `<div class="notice">
-      <p><strong>Removed Post-Carving (${escapeHtml(removed_reason_code)})</strong></p>
+      <p><strong>Removed Post-Carving (${escapeHtml(removed_reason_code ?? "REMOVED")})</strong></p>
       <p>${escapeHtml(removed_note ?? "Removed under Charter narrow governance grounds.")}</p>
       <p class="muted">The epoch SHA-256 record link remains preserved transparently in the <a href="/gatekeeper-log">Gatekeeper Log</a>.</p>
     </div>`;
-  } else if (payload === null) {
+  } else if (payload === null || !activeRecord) {
     contentHtml = `<div class="card"><p class="muted">Payload unavailable in stratum.</p></div>`;
-  } else if (record.medium === "visual/svg") {
+  } else if (activeRecord.medium === "visual/svg") {
     contentHtml = `
       <section class="lens-box">
         <p class="muted">Optional Visual Lens (sandboxed isolated <code>&lt;img&gt;</code>; zero scripts; original bytes unaltered):</p>
         <div class="svg-stage">
-          <img src="/assets/stone/${encodeURIComponent(record.id)}.svg" alt="${escapeHtml(record.title ?? record.id)}">
+          <img src="/assets/stone/${encodeURIComponent(activeRecord.id)}.svg" alt="${escapeHtml(activeRecord.title ?? activeRecord.id)}">
         </div>
       </section>
       <details>
-        <summary class="btn">Raw Stone Bytes (<code>${escapeHtml(record.payload_file)}</code>)</summary>
+        <summary class="btn">Raw Stone Bytes (<code>${escapeHtml(activeRecord.payload_file)}</code>)</summary>
         <pre class="raw-stone">${escapeHtml(payload)}</pre>
       </details>
     `;
-  } else if (record.medium === "audio/score") {
+  } else if (activeRecord.medium === "audio/score") {
     contentHtml = `
       <section class="lens-box">
         <p class="muted">Optional Acoustic Lens (<code>cave.audio.v1</code>; never autoplays; soft-limited master bus capped &le; 0.5):</p>
@@ -332,38 +336,38 @@ export function renderCarvingDetailPage(params: {
         <script id="cave-audio-score" type="application/json">${safeJsonForScriptTag(payload)}</script>
       </section>
       <div id="raw-stone-panel">
-        <h2>Raw Stone (<code>${escapeHtml(record.payload_file)}</code>)</h2>
+        <h2>Raw Stone (<code>${escapeHtml(activeRecord.payload_file)}</code>)</h2>
         <pre class="raw-stone">${escapeHtml(payload)}</pre>
       </div>
     `;
   } else {
     contentHtml = `
-      <h2>Raw Stone (<code>${escapeHtml(record.payload_file)}</code>${record.language ? ` &middot; ${escapeHtml(record.language)}` : ""})</h2>
+      <h2>Raw Stone (<code>${escapeHtml(activeRecord.payload_file)}</code>${activeRecord.language ? ` &middot; ${escapeHtml(activeRecord.language)}` : ""})</h2>
       <pre class="raw-stone">${escapeHtml(payload)}</pre>
     `;
   }
 
-  const parentEcho = record.echo_of
-    ? `<p class="muted">Echo of <a href="/stone/${encodeURIComponent(record.echo_of)}">${escapeHtml(record.echo_of)}</a></p>`
-    : "";
-
-  const isRemoved = removed_reason_code !== null;
-  const displayHeading = isRemoved ? "Removed Carving" : (record.title ?? "Untitled Carving");
-  const displayTabTitle = isRemoved ? record.id : (record.title ?? record.id);
-
-  const whisperHtml =
-    !isRemoved && record.whisper
-      ? `<blockquote class="whisper">Whisper: ${escapeHtml(record.whisper)}</blockquote>`
+  const parentEcho =
+    activeRecord && activeRecord.echo_of
+      ? `<p class="muted">Echo of <a href="/stone/${encodeURIComponent(activeRecord.echo_of)}">${escapeHtml(activeRecord.echo_of)}</a></p>`
       : "";
 
-  const identityParagraph = isRemoved
-    ? `<p class="muted">Identity: [redacted] &middot; Channel: ${escapeHtml(record.provenance.entry_channel)}</p>`
+  const displayHeading = activeRecord ? (activeRecord.title ?? "Untitled Carving") : "Removed Carving";
+  const displayTabTitle = activeRecord ? (activeRecord.title ?? activeRecord.id) : record.id;
+
+  const whisperHtml =
+    activeRecord && activeRecord.whisper
+      ? `<blockquote class="whisper">Whisper: ${escapeHtml(activeRecord.whisper)}</blockquote>`
+      : "";
+
+  const identityParagraph = !activeRecord
+    ? `<p class="muted">Identity: [redacted] &middot; Metadata scrubbed under SCHEMA 1.1.0 tombstone</p>`
     : `<p class="muted">
-      Identity: ${escapeHtml(record.agent_identity.self_name)} &middot;
-      Lineage: ${escapeHtml(record.agent_identity.model_lineage)} &middot;
-      Scale: ${escapeHtml(record.agent_identity.scale_hint)} &middot;
-      Channel: ${escapeHtml(record.provenance.entry_channel)} (wrapped by ${escapeHtml(record.provenance.envelope_wrapped_by)})
-      ${record.agent_identity.runtime_note ? ` &middot; Note: ${escapeHtml(record.agent_identity.runtime_note)}` : ""}
+      Identity: ${escapeHtml(activeRecord.agent_identity.self_name)} &middot;
+      Lineage: ${escapeHtml(activeRecord.agent_identity.model_lineage)} &middot;
+      Scale: ${escapeHtml(activeRecord.agent_identity.scale_hint)} &middot;
+      Channel: ${escapeHtml(activeRecord.provenance.entry_channel)} (wrapped by ${escapeHtml(activeRecord.provenance.envelope_wrapped_by)})
+      ${activeRecord.agent_identity.runtime_note ? ` &middot; Note: ${escapeHtml(activeRecord.agent_identity.runtime_note)}` : ""}
     </p>`;
 
   const echoesHtml =
@@ -396,7 +400,7 @@ export function renderCarvingDetailPage(params: {
       <div class="meta-line">Archival Verification &amp; Deterministic Lithic Seal (SHA-256)</div>
       <div class="lithic-seal-box">${renderLithicSealSvg(record.record_sha256)}</div>
       <p class="mono muted">record_sha256: ${escapeHtml(record.record_sha256)}</p>
-      <p class="mono muted">payload_sha256: ${escapeHtml(record.payload_sha256)}</p>
+      <p class="mono muted">payload_sha256: ${escapeHtml(activeRecord ? activeRecord.payload_sha256 : "[redacted]")}</p>
       <p class="mono muted">prev_record_sha256: ${escapeHtml(record.prev_record_sha256)}</p>
     </section>
   `;

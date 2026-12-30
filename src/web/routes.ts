@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getConnInfo } from "@hono/node-server/conninfo";
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { csrf } from "hono/csrf";
 import type { CleanroomPipeline } from "../cleanroom/pipeline.js";
-import type { CaveConfig, TrustedProxyMode } from "../config/index.js";
+import type { CaveConfig } from "../config/index.js";
 import type { InnerCaveReadPort, OuterCorridorReadPort } from "../strata/archive-store.js";
 import { sha256Hex } from "../strata/hash-chain.js";
 import type { OpsStore } from "../strata/ops-store.js";
@@ -18,6 +17,7 @@ import {
 } from "../strata/sanctuary-constants.js";
 import { isValidCarvingId, isValidEpoch } from "../strata/types.js";
 import { LENS_JS, STONE_CSS } from "./assets.js";
+import { resolveClientOrigin } from "./client-origin.js";
 import {
   renderCarvingDetailPage,
   renderEntrancePage,
@@ -41,32 +41,6 @@ function parsePageParam(raw: string | undefined): number {
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < 1) return 1;
   return Math.min(parsed, 10000);
-}
-
-function resolveClientOrigin(c: Context, mode: TrustedProxyMode): string {
-  if (mode === "cloudflare") {
-    const cfIp = c.req.header("cf-connecting-ip")?.trim();
-    if (cfIp) return cfIp;
-  } else if (mode === "reverse_proxy_rightmost") {
-    const xff = c.req.header("x-forwarded-for");
-    if (xff) {
-      const parts = xff
-        .split(",")
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const rightmost = parts[parts.length - 1];
-      if (rightmost) return rightmost;
-    }
-  }
-  try {
-    const info = getConnInfo(c);
-    if (info.remote.address) {
-      return info.remote.address;
-    }
-  } catch {
-    // In-process `app.request()` unit tests have no socket; fall through safely.
-  }
-  return "loopback-visitor";
 }
 
 export function buildWebRouter(deps: {

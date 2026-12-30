@@ -1,6 +1,6 @@
 [Unit]
 Description=Stone & Lantern — A Quiet Digital Cave
-Documentation=https://github.com/stone-and-lantern/stone-and-lantern
+Documentation=https://github.com/ericxuxf-BJ/stone-and-lantern
 After=network-online.target
 Wants=network-online.target
 

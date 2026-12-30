@@ -9,6 +9,7 @@ private-corridor/
 *.db
 *.age
 *.enc
+*.key
 .env
 .env.*
 !.env.example

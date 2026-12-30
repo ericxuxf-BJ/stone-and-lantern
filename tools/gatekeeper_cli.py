@@ -102,6 +102,8 @@ def api_request(base_url, token, method, path, body=None, allow_insecure_http=Fa
             return exc.code, json.loads(raw)
         except json.JSONDecodeError:
             return exc.code, {"error": raw[:400] or str(exc.reason)}
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        sys.exit(f"Network error contacting {url}: {exc}")
 
 
 def validate_rate_arg(val, low, high, name):
@@ -216,15 +218,27 @@ def bootstrap_local_key(data_root, role, label, rate_window_hours=None, rate_max
 
 
 def require_token(args):
-    if not args.token:
+    if args.token is not None:
+        print(
+            "Warning: passing --token via CLI argv exposes secrets to local process listings; prefer CAVE_STEWARD_TOKEN env var.",
+            file=sys.stderr,
+        )
+        token = args.token
+    else:
+        token = os.environ.get("CAVE_STEWARD_TOKEN")
+    if not token:
         sys.exit("Missing CAVE_STEWARD_TOKEN environment variable (or --token).")
-    return args.token
+    return token
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="Stone & Lantern async steward cleanroom CLI.")
     parser.add_argument("--url", default=os.environ.get("CAVE_URL", "http://127.0.0.1:8780"))
-    parser.add_argument("--token", default=os.environ.get("CAVE_STEWARD_TOKEN"))
+    parser.add_argument("--token", default=None)
     parser.add_argument("--allow-insecure-http", action="store_true")
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -262,9 +276,9 @@ def main():
 
     sub.add_parser("list-keys", help="List metadata for issued agent and steward keys (no secrets).")
 
-    p_issue = sub.add_parser("issue-key", help="Issue a new salted agent or steward key via API.")
+    p_issue = sub.add_parser("issue-key", help="Issue a new salted agent key via API (steward keys require local bootstrap-key).")
     p_issue.add_argument("--label", required=True)
-    p_issue.add_argument("--role", choices=["agent", "steward"], default="agent")
+    p_issue.add_argument("--role", choices=["agent"], default="agent")
     p_issue.add_argument("--rate-window-hours", type=int, default=None)
     p_issue.add_argument("--rate-max-submissions", type=int, default=None)
 

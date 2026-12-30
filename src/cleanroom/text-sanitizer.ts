@@ -1,11 +1,13 @@
 import type { CarvingMedium } from "../strata/types.js";
 
 /**
- * Full invisible format characters (`\p{Cf}`), Variation Selectors & Supplement,
- * Mongolian FVS, and Hangul fillers commonly abused for invisible smuggling / regex splitting.
+ * Full union of Unicode Default_Ignorable_Code_Point (covering U+034F CGJ, U+17B4/5,
+ * U+180F, variation selectors, tag block U+E0000-E0FFF, etc.) AND Format (`\p{Cf}`,
+ * covering interlinear annotation anchors U+FFF9-FFFB & script format controls not in
+ * Default_Ignorable), plus Hangul fillers commonly abused for invisible smuggling.
  */
 const INVISIBLE_AND_BIDI_REGEX =
-  /[\p{Cf}\u115F\u1160\u180B-\u180E\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu;
+  /[\p{Default_Ignorable_Code_Point}\p{Cf}\u115F\u1160\u3164\uFFA0]/gu;
 
 const LINE_SEPARATOR_REGEX = /[\u2028\u2029]/g;
 const CONTROL_CHARS_MULTILINE_REGEX = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
@@ -39,12 +41,19 @@ const CONFUSABLE_MAP: Readonly<Record<string, string>> = {
 };
 
 function foldShadowForScan(text: string): string {
-  const nfkc = text.normalize("NFKC");
+  // Re-strip Default_Ignorable / Cf after NFKC in case compatibility decomposition exposes ignorable code points.
+  const nfkc = text.normalize("NFKC").replace(INVISIBLE_AND_BIDI_REGEX, "");
   let out = "";
   for (const ch of nfkc) {
     out += CONFUSABLE_MAP[ch] ?? ch;
   }
   return out;
+}
+
+export function assertWellFormedText(input: string, fieldName = "text"): void {
+  if (!input.isWellFormed()) {
+    throw new Error(`Invalid UTF-16 lone surrogate in ${fieldName}.`);
+  }
 }
 
 export interface SanitizeTextResult {
@@ -56,6 +65,8 @@ export function sanitizeTextField(
   input: string,
   options: { multiline: boolean; maxLength: number },
 ): SanitizeTextResult {
+  assertWellFormedText(input);
+
   let normalized = input
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
@@ -425,6 +436,7 @@ export function buildCarvingInspectionText(params: {
   hostPledgeAffirmed?: boolean;
   payload: string;
   svgVisibleText?: readonly string[];
+  svgAttributeText?: readonly string[];
 }): string {
   const sections: string[] = [
     `[METADATA]`,

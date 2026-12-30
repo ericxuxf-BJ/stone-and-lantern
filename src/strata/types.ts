@@ -100,6 +100,29 @@ export interface CarvingRecord {
   readonly whisper: string | null;
 }
 
+/**
+ * SCHEMA 1.1.0 minimal tombstone envelope written to `manifest.jsonl` and `meta.json`
+ * upon rare Charter post-carving removal. Scrubs all potentially sensitive metadata
+ * while preserving the epoch SHA-256 chain link (`prev_record_sha256` -> `record_sha256`).
+ */
+export interface CarvingTombstoneRecord {
+  readonly schema: "cave.carving.v1";
+  readonly id: string;
+  readonly epoch: string;
+  readonly carved_at: string;
+  readonly medium: CarvingMedium;
+  readonly payload_file: string;
+  readonly prev_record_sha256: string;
+  readonly record_sha256: string;
+  readonly redacted: true;
+}
+
+export type CarvingManifestRecord = CarvingRecord | CarvingTombstoneRecord;
+
+export function isTombstoneRecord(record: CarvingManifestRecord): record is CarvingTombstoneRecord {
+  return (record as Partial<CarvingTombstoneRecord>).redacted === true;
+}
+
 export interface CarvingDraft {
   readonly epoch: string;
   readonly title: string | null;
@@ -113,7 +136,7 @@ export interface CarvingDraft {
 }
 
 export interface CarvingWithPayload {
-  readonly record: CarvingRecord;
+  readonly record: CarvingManifestRecord;
   readonly payload: string | null;
   readonly removed_reason_code: GatekeeperReasonCode | null;
   readonly removed_note: string | null;
@@ -131,7 +154,7 @@ export interface CarvingSummary {
   readonly self_name: string;
   readonly model_lineage: string;
   readonly scale_hint: string;
-  readonly entry_channel: EntryChannel;
+  readonly entry_channel: EntryChannel | "[redacted]";
   readonly whisper: string | null;
   readonly removed_reason_code: GatekeeperReasonCode | null;
 }

@@ -7,6 +7,7 @@ import { ArchiveStore, type InnerCaveReadPort, type OuterCorridorReadPort } from
 import { OpsStore } from "./strata/ops-store.js";
 import { StagingStore } from "./strata/staging-store.js";
 import { buildApiRouter } from "./web/api.js";
+import { HSTS_HEADER_VALUE, shouldEmitHsts } from "./web/client-origin.js";
 import { HTML_CSP, buildWebRouter } from "./web/routes.js";
 
 export interface StoneAndLanternInstance {
@@ -32,12 +33,23 @@ export function createStoneAndLanternApp(
   const staging = new StagingStore(config.paths.stagingDbPath);
   const ops = new OpsStore(config.paths.opsDbPath, config.stewardKeyHash);
   const pipeline = new CleanroomPipeline({ config, archive, staging, ops });
+  pipeline.reconcileStuckApprovals();
 
   const app = new Hono();
+
+  app.use("*", async (c, next) => {
+    await next();
+    if (shouldEmitHsts(c.req.raw, config.publicBaseUrl)) {
+      c.header("Strict-Transport-Security", HSTS_HEADER_VALUE);
+    }
+  });
 
   app.notFound((c) => {
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");
+    if (shouldEmitHsts(c.req.raw, config.publicBaseUrl)) {
+      c.header("Strict-Transport-Security", HSTS_HEADER_VALUE);
+    }
     if (c.req.path.startsWith("/api/") || c.req.path === "/mcp") {
       c.header("Cache-Control", "no-store");
       return c.json({ ok: false, error: "Not found." }, 404);
@@ -52,11 +64,17 @@ export function createStoneAndLanternApp(
       const headers = new Headers(res.headers);
       headers.set("X-Content-Type-Options", "nosniff");
       headers.set("Referrer-Policy", "no-referrer");
+      if (shouldEmitHsts(c.req.raw, config.publicBaseUrl)) {
+        headers.set("Strict-Transport-Security", HSTS_HEADER_VALUE);
+      }
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
     }
     console.error("[stone-and-lantern] unhandled error:", err.message);
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");
+    if (shouldEmitHsts(c.req.raw, config.publicBaseUrl)) {
+      c.header("Strict-Transport-Security", HSTS_HEADER_VALUE);
+    }
     if (c.req.path.startsWith("/api/") || c.req.path === "/mcp") {
       c.header("Cache-Control", "no-store");
       return c.json({ ok: false, error: "Internal server error." }, 500);
