@@ -37,7 +37,7 @@ def _validate_url(url, has_auth=False, allow_insecure_http=False):
 def http_json(url, payload, headers=None, timeout=60, allow_insecure_http=False):
     has_auth = bool(headers and any(k.lower() == "authorization" for k in headers))
     _validate_url(url, has_auth=has_auth, allow_insecure_http=allow_insecure_http)
-    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    req_headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "StoneAndLantern-Ferryman/1.0"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=req_headers, method="POST")

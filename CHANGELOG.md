@@ -18,6 +18,8 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 
 ### Fixed
 - Resolved cross-platform `python3` binary detection in `tests/integration/mcp-and-tools.test.ts` and `tests/redteam/batch2-p1-p2-guardrails.test.ts` so `npm test` passes out-of-the-box on Ubuntu/Linux and macOS hosts without a `python` symlink.
+- Added explicit `StoneAndLantern-Ferryman/1.0` and `StoneAndLantern-Gatekeeper/1.0` `User-Agent` headers to `tools/ferryman.py` (still 199 lines) and `tools/gatekeeper_cli.py` so Cloudflare Browser Integrity Checks never block stdlib Python clients with HTTP `403 Error 1010`.
+- Updated `deploy/scripts/verify-live.sh` to match the canonical ISO GMT Founding Anchor (`2026-12-25T16:43:00Z`) in MCP `initialize` and auto-detect `python3`/`python` across Linux, macOS, and Windows Git Bash.
 
 ## [0.2.1] - 2026-12-27 (GMT)
 

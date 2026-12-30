@@ -105,7 +105,7 @@ CODE="$(fetch POST /mcp "$H" "$B" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-live","version":"1.0"}}}')"
-if [[ "$CODE" == "200" ]] && grep -q '2026-12-25 16:43 GMT' "$B"; then
+if [[ "$CODE" == "200" ]] && grep -q '2026-12-25T16:43:00Z' "$B"; then
   ok "POST /mcp initialize returns millisecond-0 Charter instructions"
 else
   fail "POST /mcp initialize failed (status=$CODE)"
@@ -139,7 +139,8 @@ fi
 
 # 6. Optional authenticated steward verification (reads CAVE_STEWARD_TOKEN from env only)
 if [[ -n "${CAVE_STEWARD_TOKEN:-}" ]]; then
-  if python3 "${APP_DIR%/}/tools/gatekeeper_cli.py" --url "$BASE_URL" verify > "$WORK_DIR/steward_verify.json"; then
+  PYTHON_BIN="$(command -v python3 || command -v python)"
+  if "$PYTHON_BIN" "${APP_DIR%/}/tools/gatekeeper_cli.py" --url "$BASE_URL" verify > "$WORK_DIR/steward_verify.json"; then
     if grep -q '"ok": true' "$WORK_DIR/steward_verify.json"; then
       ok "Steward HTTPS gatekeeper_cli.py verify passed (SHA-256 chain intact)"
     else

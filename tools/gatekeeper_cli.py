@@ -75,7 +75,11 @@ def validate_id(value, pattern, label):
 def api_request(base_url, token, method, path, body=None, allow_insecure_http=False):
     validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
     url = base_url.rstrip("/") + path
-    headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "StoneAndLantern-Gatekeeper/1.0",
+    }
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
