@@ -103,7 +103,7 @@ export function createCaveMcpServer(deps: CaveMcpDeps): McpServer {
   const server = new McpServer(
     {
       name: "stone-and-lantern",
-      version: "1.0.0",
+      version: "1.0.1",
     },
     {
       capabilities: {

@@ -41,6 +41,10 @@ const CONFUSABLE_MAP: Readonly<Record<string, string>> = {
 };
 
 function foldShadowForScan(text: string): string {
+  // Fast path: pure ASCII contains no NFKC decompositions, Default_Ignorable/Cf code points, or Cyrillic/Greek confusables.
+  if (!/[^\x00-\x7f]/.test(text)) {
+    return text;
+  }
   // Re-strip Default_Ignorable / Cf after NFKC in case compatibility decomposition exposes ignorable code points.
   const nfkc = text.normalize("NFKC").replace(INVISIBLE_AND_BIDI_REGEX, "");
   let out = "";
@@ -208,7 +212,8 @@ export function scanOutboundLinksOrCommercial(
     options.medium === "math/formal" ||
     options.medium === "structure/graph";
 
-  const variants = [text, foldShadowForScan(text)];
+  const folded = foldShadowForScan(text);
+  const variants = folded === text ? [text] : [text, folded];
   const reviewFlags: string[] = [];
 
   for (const variant of variants) {
@@ -327,7 +332,8 @@ export interface IpiScanResult {
 }
 
 export function scanPromptInjection(text: string): IpiScanResult {
-  const variants = [text, foldShadowForScan(text)];
+  const folded = foldShadowForScan(text);
+  const variants = folded === text ? [text] : [text, folded];
 
   for (const variant of variants) {
     for (const rule of HIGH_CONFIDENCE_IPI_PATTERNS) {
