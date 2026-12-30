@@ -16,6 +16,9 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
   - End-to-end launch-day acceptance script (`deploy/scripts/verify-live.sh`) and automated deployment-template regression tests (`tests/unit/deploy-templates.test.ts`).
 - Extended `scripts/hygiene-check.mjs` to enforce LF, English-only, zero-leak, and Article 0 locks on `.timer` and `.example` deployment templates.
 
+### Fixed
+- Resolved cross-platform `python3` binary detection in `tests/integration/mcp-and-tools.test.ts` and `tests/redteam/batch2-p1-p2-guardrails.test.ts` so `npm test` passes out-of-the-box on Ubuntu/Linux and macOS hosts without a `python` symlink.
+
 ## [0.2.1] - 2026-12-27 (GMT)
 
 ### Fixed

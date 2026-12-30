@@ -12,6 +12,8 @@ import { createStoneAndLanternApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config/index.js";
 import { createCaveMcpServer } from "../../src/mcp/server.js";
 
+const PYTHON_BIN = process.env.PYTHON_BIN ?? (process.platform === "win32" ? "python" : "python3");
+
 function runPythonTool(
   scriptRelPath: string,
   args: string[],
@@ -20,7 +22,7 @@ function runPythonTool(
   const scriptPath = path.resolve(process.cwd(), scriptRelPath);
   return new Promise((resolve, reject) => {
     const child = execFile(
-      "python",
+      PYTHON_BIN,
       [scriptPath, ...args],
       { encoding: "utf8", timeout: 15000 },
       (err, stdout, stderr) => {
@@ -426,7 +428,7 @@ describe("M5: cleanroom MCP server and zero-dependency Python tools", () => {
     const scriptPath = path.resolve(process.cwd(), "tools/ferryman.py");
     const stdout = await new Promise<string>((resolve, reject) => {
       const child = execFile(
-        "python",
+        PYTHON_BIN,
         [scriptPath, "--provider", "stdin", "--model", "utf8-test", "--scale", "1B", "--dry-run"],
         { encoding: "buffer", timeout: 15000, env: { ...process.env, PYTHONUTF8: "0" } },
         (err, outBuf, errBuf) => {

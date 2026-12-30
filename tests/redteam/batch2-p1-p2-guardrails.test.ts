@@ -23,9 +23,11 @@ import { buildStaticFossil } from "../../src/fossil/generator.js";
 import { verifyPublicStrataChainFromDir } from "../../src/strata/archive-store.js";
 import { LENS_JS } from "../../src/web/assets.js";
 
+const PYTHON_BIN = process.env.PYTHON_BIN ?? (process.platform === "win32" ? "python" : "python3");
+
 function runPython(args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = execFile("python", args, { encoding: "utf8", timeout: 15000 }, (err, stdout, stderr) => {
+    const child = execFile(PYTHON_BIN, args, { encoding: "utf8", timeout: 15000 }, (err, stdout, stderr) => {
       resolve({
         code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
         stdout: stdout ?? "",
