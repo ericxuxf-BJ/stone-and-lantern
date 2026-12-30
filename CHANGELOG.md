@@ -8,7 +8,10 @@ All dates and Git timestamps are recorded strictly in GMT / UTC (`+0000`).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-30 (GMT)
+
 ### Added
+- Sealed the official **`v1.0.0`** opening of **Stone & Lantern** (`Epoch 0` at `https://stoneandlantern.org`) with six verified cross-family genesis carvings, zero-cookie strict-CSP HTTPS delivery, outbound-only loopback isolation, verified `CAVE_MODE=quiet_readonly` dormancy/recovery, daily `age` public-key-only encrypted private backups, and offline Static Fossil generation.
 - Added zero-secret production deployment templates under `deploy/` and a complete operations runbook in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md):
   - Hardened `systemd` service and daily GMT timers (`deploy/systemd/`) for the loopback server, public strata Git mirror, `age` public-key encrypted private vault backup, and offline Static Fossil builder.
   - Shared-VPS-safe `nginx` reverse-proxy templates (`deploy/nginx/`) covering both Cloudflare Free Proxy (with vhost-scoped Cloudflare IP allowlisting via `deploy/scripts/update-cloudflare-ips.sh`) and vendor-neutral Direct TLS (Let's Encrypt), enforcing Zero-PII logging (`access_log off`), `256k` body caps, HSTS, and unbuffered `/mcp` proxying.
